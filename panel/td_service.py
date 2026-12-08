@@ -1,0 +1,351 @@
+import asyncio
+import contextlib
+import hmac
+import json
+import logging
+import mimetypes
+import os
+import re
+import shutil
+import sys
+import time
+import uuid
+from collections import deque
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import unquote
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+
+log = logging.getLogger(__name__)
+INTERESTING = {
+    "updateNewMessage", "updateMessageContent", "updateMessageEdited", "updateMessageSendSucceeded",
+    "updateMessageSendFailed", "updateDeleteMessages", "updateNewChat", "updateChatLastMessage",
+    "updateChatPosition", "updateChatReadInbox", "updateChatReadOutbox", "updateChatUnreadMentionCount",
+    "updateChatTitle", "updateChatPhoto", "updateChatNotificationSettings", "updateChatAction",
+    "updateStory", "updateChatActiveStories", "updateChatFolders", "updateConnectionState",
+    "updateAuthorizationState", "updateFile", "updateNewCallbackQuery", "updateQuickReplyShortcuts",
+    "updateOwnedStarCount", "updateActiveNotifications",
+}
+
+
+class TelegramError(Exception):
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class StartClient(BaseModel):
+    database_key: str
+    socks_token: str
+
+
+class TelegramProcess:
+    def __init__(self, process: asyncio.subprocess.Process, directory: Path) -> None:
+        self.process = process
+        self.directory = directory
+        self.auth: dict = {"@type": "authorizationStateWaitTdlibParameters"}
+        self.connection = "connectionStateConnecting"
+        self.user: dict | None = None
+        self.failure: str | None = None
+        self.flood_until = 0.0
+        self.pending: dict[str, asyncio.Future] = {}
+        self.events: deque[tuple[int, dict]] = deque(maxlen=512)
+        self.cursor = 0
+        self.folders: list[dict] = []
+        self.condition = asyncio.Condition()
+        self.reader = asyncio.create_task(self.read_events())
+
+    @classmethod
+    async def start(cls, directory: Path, configuration: dict) -> "TelegramProcess":
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "panel.td_process",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            limit=16 * 1024 * 1024,
+        )
+        worker = cls(process, directory)
+        try:
+            await worker.write({"directory": str(directory), **configuration})
+            return worker
+        except BaseException:
+            await worker.stop()
+            raise
+
+    def snapshot(self) -> dict:
+        return {
+            "auth": self.auth, "connection": self.connection, "user": self.user,
+            "failure": self.failure, "flood_until": self.flood_until, "cursor": self.cursor,
+            "folders": self.folders,
+        }
+
+    async def write(self, request: dict) -> None:
+        if self.process.returncode is not None:
+            raise TelegramError(503, "Telegram 工作进程已退出")
+        try:
+            self.process.stdin.write(json.dumps(request, ensure_ascii=True).encode() + b"\n")
+            await self.process.stdin.drain()
+        except (BrokenPipeError, ConnectionError):
+            raise TelegramError(503, "Telegram 工作进程已断开") from None
+
+    async def call(self, request: dict, timeout: int = 35) -> dict:
+        if self.failure:
+            raise TelegramError(503, self.failure)
+        if self.flood_until > time.time() and not request["@type"].startswith(("get", "download", "load", "search")):
+            raise TelegramError(429, f"FLOOD_WAIT_{int(self.flood_until - time.time()) + 1}")
+        request_id = uuid.uuid4().hex
+        pending = asyncio.get_running_loop().create_future()
+        self.pending[request_id] = pending
+        try:
+            await self.write({**request, "@extra": request_id})
+            response = await asyncio.wait_for(pending, timeout)
+        except TimeoutError:
+            raise TelegramError(504, "Telegram 操作结果尚未确认") from None
+        finally:
+            self.pending.pop(request_id, None)
+        if response.get("@type") == "error":
+            message = response.get("message", "Telegram 请求失败")
+            wait = re.search(r"(?:FLOOD_WAIT_|retry after )(\d+)", message, flags=re.IGNORECASE)
+            if wait:
+                self.flood_until = max(self.flood_until, time.time() + int(wait[1]))
+                raise TelegramError(429, f"FLOOD_WAIT_{wait[1]}")
+            raise TelegramError(response.get("code", 400), message)
+        return response
+
+    async def read_events(self) -> None:
+        try:
+            while line := await self.process.stdout.readline():
+                obj = json.loads(line)
+                kind = obj.get("@type")
+                if extra := obj.pop("@extra", None):
+                    if (future := self.pending.get(extra)) and not future.done():
+                        future.set_result(obj)
+                    continue
+                if kind == "runtimeUser":
+                    self.user = obj["user"]
+                elif kind == "runtimeError":
+                    self.failure = obj["message"]
+                    log.warning("TDLib setup failed: %s", obj.get("reason", "unknown"))
+                elif kind == "updateAuthorizationState":
+                    self.auth = obj["authorization_state"]
+                    if self.auth["@type"] == "authorizationStateClosed":
+                        self.process.stdin.close()
+                    elif self.auth["@type"] == "authorizationStateLoggingOut":
+                        self.user = None
+                elif kind == "updateConnectionState":
+                    self.connection = obj["state"]["@type"]
+                elif kind == "updateChatFolders":
+                    self.folders = obj["chat_folders"]
+                if kind in INTERESTING or kind in {"runtimeUser", "runtimeError"}:
+                    # File updates contain internal filesystem paths; the API resolves files by id.
+                    if kind == "updateFile":
+                        file = obj["file"]
+                        obj = {"@type": kind, "id": file["id"], "size": file["size"],
+                               "downloaded": file["local"]["downloaded_size"],
+                               "complete": file["local"]["is_downloading_completed"]}
+                    async with self.condition:
+                        self.cursor += 1
+                        self.events.append((self.cursor, obj))
+                        self.condition.notify_all()
+        except (ValueError, OSError):
+            self.failure = "Telegram 工作进程返回了无效数据"
+            self.process.stdin.close()
+        finally:
+            for future in self.pending.values():
+                if not future.done():
+                    future.set_result({"@type": "error", "code": 503, "message": "Telegram 工作进程已断开"})
+            if self.auth["@type"] != "authorizationStateClosed":
+                self.failure = self.failure or "Telegram 工作进程已退出"
+            async with self.condition:
+                self.condition.notify_all()
+
+    async def updates(self, after: int, wait: float) -> dict:
+        if after == self.cursor and wait and not self.reader.done():
+            async with self.condition:
+                if after == self.cursor and not self.reader.done():
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self.condition.wait(), wait)
+        reset = after > self.cursor or bool(self.events and after < self.events[0][0] - 1)
+        return {
+            "cursor": self.cursor, "reset": reset,
+            "items": [] if reset else [{"seq": seq, "data": data} for seq, data in self.events if seq > after],
+        }
+
+    async def stop(self) -> None:
+        if self.process.returncode is None:
+            with contextlib.suppress(TelegramError):
+                await self.write({"@type": "close"})
+            self.process.stdin.close()
+            try:
+                await asyncio.wait_for(self.process.wait(), 12)
+            except TimeoutError:
+                self.process.kill()
+                await self.process.wait()
+        await asyncio.gather(self.reader, return_exceptions=True)
+
+
+def internal_access(request: Request) -> None:
+    secret = os.environ.get("PANEL_INTERNAL_TOKEN", "")
+    given = request.headers.get("authorization", "")
+    if not secret or not hmac.compare_digest(given, f"Bearer {secret}"):
+        raise HTTPException(401, "内部服务鉴权失败")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    os.umask(0o077)
+    if os.environ.get("PANEL_WORKER_EGRESS_READY") != "1":
+        raise RuntimeError("Start the Telegram runtime using the isolated deployment")
+    app.state.clients = {}
+    app.state.lock = asyncio.Lock()
+    try:
+        yield
+    finally:
+        await asyncio.gather(*(client.stop() for client in app.state.clients.values()), return_exceptions=True)
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(internal_access)])
+
+
+def get_client(request: Request, account_id: uuid.UUID) -> TelegramProcess:
+    worker = request.app.state.clients.get(str(account_id))
+    if not worker:
+        raise HTTPException(404, "Telegram 会话已停止")
+    return worker
+
+
+def environment_credentials() -> dict:
+    api_id = os.environ.get("TG_API_ID", "")
+    api_hash = os.environ.get("TG_API_HASH", "")
+    if not api_id.isdecimal() or not api_hash:
+        raise HTTPException(503, "请在部署配置中设置 TG_API_ID 和 TG_API_HASH")
+    return {"api_id": int(api_id), "api_hash": api_hash}
+
+
+@app.get("/internal/health")
+async def health():
+    return {"ready": True}
+
+
+@app.put("/internal/accounts/{account_id}")
+async def start(request: Request, account_id: uuid.UUID, body: StartClient):
+    account = str(account_id)
+    async with request.app.state.lock:
+        workers = request.app.state.clients
+        if account in workers and not workers[account].reader.done() and not workers[account].failure:
+            return workers[account].snapshot()
+        if previous := workers.pop(account, None):
+            await previous.stop()
+        if len(workers) >= int(os.environ.get("PANEL_MAX_ONLINE", "32")):
+            raise HTTPException(429, "Telegram 在线容量已满")
+        directory = Path(os.environ.get("TD_DATA_DIR", "data/tdlib")).resolve() / account
+        worker = await TelegramProcess.start(directory, {
+            **environment_credentials(), "database_key": body.database_key,
+            "proxy": {
+                "host": os.environ.get("PANEL_BROKER_HOST", "172.31.149.2"),
+                "port": int(os.environ.get("PANEL_BROKER_PORT", "1080")),
+                "username": account, "password": body.socks_token,
+            },
+            "language": "zh-hans", "test_dc": os.environ.get("TG_TEST_DC") == "1",
+        })
+        workers[account] = worker
+        return worker.snapshot()
+
+
+@app.get("/internal/accounts")
+async def states(request: Request):
+    return {account: worker.snapshot() for account, worker in request.app.state.clients.items()}
+
+
+@app.delete("/internal/accounts/{account_id}")
+async def stop(request: Request, account_id: uuid.UUID):
+    async with request.app.state.lock:
+        if worker := request.app.state.clients.pop(str(account_id), None):
+            await worker.stop()
+    return {"stopped": True}
+
+
+@app.delete("/internal/accounts/{account_id}/storage")
+async def remove_storage(request: Request, account_id: uuid.UUID):
+    async with request.app.state.lock:
+        if str(account_id) in request.app.state.clients:
+            raise HTTPException(409, "请先停止 Telegram 会话")
+        root = Path(os.environ.get("TD_DATA_DIR", "data/tdlib")).resolve()
+        target = root / str(account_id)
+        if target.exists():
+            await asyncio.to_thread(shutil.rmtree, target)
+    return {"removed": True}
+
+
+@app.post("/internal/accounts/{account_id}/call")
+async def call(request: Request, account_id: uuid.UUID, body: dict):
+    worker = get_client(request, account_id)
+    try:
+        result = await worker.call(body)
+    except TelegramError as error:
+        status = error.code if error.code in {429, 503, 504} else 422
+        raise HTTPException(status, {"code": error.code, "message": error.message}) from None
+    return result
+
+
+@app.get("/internal/accounts/{account_id}/events")
+async def events(request: Request, account_id: uuid.UUID, after: int = 0, wait: float = 12):
+    return await get_client(request, account_id).updates(after, min(18, max(0, wait)))
+
+
+def upload_path(worker: TelegramProcess, upload_id: uuid.UUID, filename: str) -> Path:
+    clean_name = unquote(filename).replace("\\", "/").rsplit("/", 1)[-1].strip()
+    clean_name = "".join(character for character in clean_name if character.isprintable()).strip(".")[:180]
+    if not clean_name:
+        clean_name = "upload"
+    return worker.directory / "uploads" / str(upload_id) / clean_name
+
+
+@app.put("/internal/accounts/{account_id}/uploads/{upload_id}")
+async def upload(request: Request, account_id: uuid.UUID, upload_id: uuid.UUID):
+    worker = get_client(request, account_id)
+    path = upload_path(worker, upload_id, request.headers.get("x-filename", "upload"))
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    size = 0
+    try:
+        with path.open("xb") as output:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > int(os.environ.get("PANEL_UPLOAD_LIMIT_MIB", "4096")) * 1024 * 1024:
+                    raise HTTPException(413, "文件超出上传上限")
+                output.write(chunk)
+    except FileExistsError:
+        raise HTTPException(409, "上传编号已使用") from None
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return {"path": str(path), "size": size, "filename": path.name}
+
+
+@app.get("/internal/accounts/{account_id}/files/{file_id}")
+async def get_file(request: Request, account_id: uuid.UUID, file_id: int, inline: bool = False):
+    worker = get_client(request, account_id)
+    try:
+        file = await worker.call({
+            "@type": "downloadFile", "file_id": file_id, "priority": 16, "offset": 0, "limit": 0,
+            "synchronous": True,
+        }, timeout=120)
+    except TelegramError as error:
+        raise HTTPException(504 if error.code == 504 else 422, error.message) from None
+    local = file["local"]
+    path = Path(local["path"]).resolve()
+    if not local["is_downloading_completed"] or not path.is_file() or not path.is_relative_to(worker.directory):
+        raise HTTPException(404, "文件还未就绪")
+    if path.is_relative_to(worker.directory / "tdlib"):
+        raise HTTPException(404, "文件还未就绪")
+    mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    media = mime.startswith(("image/", "audio/", "video/")) and mime not in {"image/svg+xml", "image/x-icon"}
+    return FileResponse(
+        path, filename=path.name, media_type=mime if media else "application/octet-stream",
+        content_disposition_type="inline" if inline and media else "attachment",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )

@@ -1,0 +1,298 @@
+import asyncio
+import contextlib
+import sqlite3
+import time
+from collections import OrderedDict
+
+import httpx
+from fastapi import HTTPException
+
+from panel.config import Settings
+from panel.resin import Broker, RouteUnavailable
+from panel.store import Store
+
+
+class RemoteRuntime:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.http = httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {settings.internal_token}"}, timeout=20, trust_env=False,
+        )
+
+    def telegram(self, account_id: str = "") -> str:
+        base = f"{self.settings.telegram_runtime}/internal/accounts"
+        return f"{base}/{account_id}" if account_id else base
+
+    def browser(self, account_id: str, page_id: str) -> str:
+        return f"{self.settings.browser_runtime}/internal/pages/{account_id}/{page_id}"
+
+    async def request(self, method: str, url: str, **kwargs) -> dict:
+        try:
+            response = await self.http.request(method, url, **kwargs)
+        except httpx.TimeoutException:
+            raise HTTPException(504, "内部服务响应超时，请核对操作状态") from None
+        except httpx.HTTPError:
+            raise HTTPException(503, "内部服务暂时不可用") from None
+        if response.is_error:
+            detail = response.json()["detail"] if "json" in response.headers.get("content-type", "") else "内部服务请求失败"
+            raise HTTPException(response.status_code, detail)
+        return response.json()
+
+    async def start(self, account_id: str, database_key: str, socks_token: str) -> dict:
+        return await self.request("PUT", self.telegram(account_id), json={"database_key": database_key, "socks_token": socks_token})
+
+    async def stop(self, account_id: str) -> None:
+        await self.request("DELETE", self.telegram(account_id))
+
+    async def states(self) -> dict:
+        return await self.request("GET", self.telegram())
+
+    async def call(self, account_id: str, body: dict) -> dict:
+        return await self.request("POST", f"{self.telegram(account_id)}/call", json=body, timeout=40)
+
+    async def events(self, account_id: str, after: int) -> dict:
+        return await self.request("GET", f"{self.telegram(account_id)}/events", params={"after": after, "wait": 12})
+
+    async def upload(self, account_id: str, upload_id: str, filename: str, stream) -> dict:
+        return await self.request(
+            "PUT", f"{self.telegram(account_id)}/uploads/{upload_id}", headers={"X-Filename": filename},
+            content=stream, timeout=120,
+        )
+
+    async def file(self, account_id: str, file_id: int, inline: bool, byte_range: str | None) -> httpx.Response:
+        mode = "true" if inline else "false"
+        headers = {"Range": byte_range} if byte_range else None
+        return await self.stream_file(f"{self.telegram(account_id)}/files/{file_id}?inline={mode}", headers)
+
+    async def stream_file(self, url: str, headers: dict | None = None) -> httpx.Response:
+        try:
+            request = self.http.build_request("GET", url, timeout=130, headers=headers)
+            response = await self.http.send(request, stream=True)
+        except httpx.HTTPError:
+            raise HTTPException(503, "内部文件服务暂时不可用") from None
+        if response.is_error:
+            await response.aread()
+            await response.aclose()
+            raise HTTPException(response.status_code, "文件还未就绪")
+        return response
+
+    async def close(self) -> None:
+        await self.http.aclose()
+
+
+class AccountPool:
+    def __init__(self, store: Store, broker: Broker, runtime, settings: Settings) -> None:
+        self.store = store
+        self.broker = broker
+        self.runtime = runtime
+        self.settings = settings
+        self.active: dict[str, dict] = {}
+        self.waiting: OrderedDict[str, None] = OrderedDict()
+        self.failures: dict[str, str] = {}
+        self.retries: dict[str, float] = {}
+        self.locks: dict[str, asyncio.Lock] = {}
+        self.allocator = asyncio.Lock()
+        self.changed = asyncio.Event()
+        self.tasks: set[asyncio.Task] = set()
+        self.monitor_task: asyncio.Task | None = None
+        self.busy: dict[str, int] = {}
+        self.browser_accounts: set[str] = set()
+        self.stopping = False
+
+    def lock(self, account: str) -> asyncio.Lock:
+        return self.locks.setdefault(account, asyncio.Lock())
+
+    async def start(self) -> None:
+        self.monitor_task = asyncio.create_task(self.monitor())
+
+    def _task(self, coroutine) -> None:
+        job = asyncio.create_task(coroutine)
+        self.tasks.add(job)
+        job.add_done_callback(self.tasks.discard)
+
+    async def enqueue(self, account: dict) -> dict:
+        account_id = account["id"]
+        if self.settings.mode == "live" and not account["gateway_id"]:
+            raise HTTPException(409, "请先为账号绑定 Resin")
+        if account_id in self.active:
+            self.active[account_id]["touched"] = time.monotonic()
+            return self.snapshot(account_id)
+        async with self.allocator:
+            self.waiting.setdefault(account_id, None)
+            self.failures.pop(account_id, None)
+            self.retries.pop(account_id, None)
+            self.fill()
+        return self.snapshot(account_id)
+
+    def fill(self) -> None:
+        while self.waiting and len(self.active) < self.settings.max_online and not self.stopping:
+            account_id, _ = self.waiting.popitem(last=False)
+            self.active[account_id] = {"touched": time.monotonic(), "state": None}
+            self._task(self._activate(account_id))
+
+    async def _activate(self, account_id: str) -> None:
+        async with self.lock(account_id):
+            account = self.store.account(account_id)
+            if account is None or account_id not in self.active or self.stopping:
+                self.active.pop(account_id, None)
+                self.fill()
+                return
+            try:
+                if self.settings.mode == "live":
+                    gateway = self.store.gateway(account["gateway_id"], secrets=True)
+                    if not gateway:
+                        raise RouteUnavailable("请先为账号绑定 Resin")
+                    route = self.broker.bind(account_id, gateway)
+                    await route.probe()
+                response = await self.runtime.start(
+                    account_id, self.store.account_key(account_id, "tdlib"), self.store.account_key(account_id, "socks"),
+                )
+                self.active[account_id]["state"] = response
+                self.retries.pop(account_id, None)
+            except (HTTPException, RouteUnavailable) as error:
+                self.active.pop(account_id, None)
+                self.failures[account_id] = str(error.detail if isinstance(error, HTTPException) else error)
+                self.retries[account_id] = time.monotonic() + 30
+                await self.broker.remove(account_id)
+                self.fill()
+            finally:
+                self.changed.set()
+
+    def snapshot(self, account_id: str) -> dict:
+        entry = self.active.get(account_id)
+        view = entry["state"] if entry else None
+        route = self.broker.routes.get(account_id)
+        egress = route.snapshot() if route else None
+        if entry is None:
+            status = "queued" if account_id in self.waiting else "blocked" if account_id in self.failures else "offline"
+        elif view is None:
+            status = "connecting"
+        elif (egress and egress["status"] == "blocked") or view.get("failure"):
+            status = "blocked"
+        elif view["auth"]["@type"] != "authorizationStateReady":
+            status = "authorization"
+        elif view["connection"] == "connectionStateReady":
+            status = "online"
+        else:
+            status = "connecting"
+        return {
+            "status": status,
+            "auth": view["auth"] if view else None,
+            "egress": egress,
+            "reason": (egress or {}).get("reason") or (view or {}).get("failure") or self.failures.get(account_id),
+            "flood_until": (view or {}).get("flood_until"),
+        }
+
+    async def require(self, account_id: str, authorized: bool = True) -> dict:
+        account = self.store.account(account_id)
+        if account is None:
+            raise HTTPException(404, "账号不存在")
+        if account_id not in self.active:
+            view = await self.enqueue(account)
+            raise HTTPException(409, "账号正在排队" if view["status"] == "queued" else "账号正在连接")
+        entry = self.active[account_id]
+        entry["touched"] = time.monotonic()
+        if not entry["state"]:
+            raise HTTPException(409, "账号正在连接")
+        if authorized and entry["state"]["auth"]["@type"] != "authorizationStateReady":
+            raise HTTPException(409, "请先登录 Telegram")
+        if self.settings.mode == "live":
+            route = self.broker.routes.get(account_id)
+            if not route or route.status == "blocked":
+                raise HTTPException(503, "Resin 出口尚未恢复")
+        return account
+
+    async def call(self, account_id: str, body: dict, authorized: bool = True) -> dict:
+        await self.require(account_id, authorized)
+        self.busy[account_id] = self.busy.get(account_id, 0) + 1
+        try:
+            return await self.runtime.call(account_id, body)
+        finally:
+            self.busy[account_id] -= 1
+            if account_id in self.active:
+                self.active[account_id]["touched"] = time.monotonic()
+
+    async def stop_account(self, account_id: str) -> None:
+        async with self.lock(account_id):
+            await self.stop_locked(account_id)
+
+    async def stop_locked(self, account_id: str) -> None:
+        self.waiting.pop(account_id, None)
+        self.failures.pop(account_id, None)
+        self.retries.pop(account_id, None)
+        self.browser_accounts.discard(account_id)
+        await self.broker.remove(account_id)
+        if account_id in self.active:
+            # Hold the slot until the runtime confirms that its database was closed.
+            await self.runtime.stop(account_id)
+            self.active.pop(account_id, None)
+        self.fill()
+        self.changed.set()
+
+    async def refresh(self) -> None:
+        states = await self.runtime.states()
+        for account in states.keys() - self.active.keys():
+            async with self.lock(account):
+                if account not in self.active:
+                    await self.runtime.stop(account)
+        for account, entry in tuple(self.active.items()):
+            if self.active.get(account) is not entry:
+                continue
+            if account not in states:
+                if entry["state"] is not None:
+                    self.active.pop(account, None)
+                    await self.broker.remove(account)
+                    self.fill()
+                continue
+            state = states[account]
+            prior = entry["state"]
+            entry["state"] = state
+            if state["user"] and (not prior or prior.get("user") != state["user"]):
+                try:
+                    self.store.remember_user(account, state["user"])
+                except sqlite3.IntegrityError:
+                    state["failure"] = "这个 Telegram 账号已有独立的面板记录"
+            if state["auth"]["@type"] == "authorizationStateClosed" or state.get("failure"):
+                reason = state.get("failure")
+                try:
+                    await self.stop_account(account)
+                except HTTPException:
+                    continue
+                if reason:
+                    self.failures[account] = reason
+                    self.retries[account] = time.monotonic() + 30
+            elif prior and prior["user"] and not state["user"]:
+                self.store.clear_user(account)
+
+    async def monitor(self) -> None:
+        while True:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.changed.wait(), 2)
+            self.changed.clear()
+            with contextlib.suppress(HTTPException):
+                await self.refresh()
+            now = time.monotonic()
+            accounts = self.store.accounts()
+            for account in accounts:
+                account_id = account["id"]
+                entry = self.active.get(account_id)
+                if (
+                    account["pinned"] and not entry and account_id not in self.waiting
+                    and (account["gateway_id"] or self.settings.mode == "demo")
+                    and now >= self.retries.get(account_id, 0)
+                ):
+                    with contextlib.suppress(HTTPException):
+                        await self.enqueue(account)
+                if entry and not account["pinned"] and not self.busy.get(account_id) and account_id not in self.browser_accounts:
+                    delay = 90 if self.waiting else 600
+                    if now - entry["touched"] > delay:
+                        with contextlib.suppress(HTTPException):
+                            await self.stop_account(account_id)
+
+    async def close(self) -> None:
+        self.stopping = True
+        if self.monitor_task:
+            self.monitor_task.cancel()
+            await asyncio.gather(self.monitor_task, return_exceptions=True)
+        await asyncio.gather(*list(self.tasks), return_exceptions=True)
+        await asyncio.gather(*(self.stop_account(account) for account in list(self.active)), return_exceptions=True)

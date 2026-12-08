@@ -1,0 +1,6 @@
+{$PANEL_DOMAIN} {
+	encode gzip
+	reverse_proxy panel:8000 {
+		flush_interval -1
+	}
+}

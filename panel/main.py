@@ -1,0 +1,395 @@
+import asyncio
+import hmac
+import os
+import secrets
+import sqlite3
+import time
+from collections import deque
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import Field
+
+from panel.config import Settings
+from panel.demo import DemoRuntime, seed
+from panel.http import COOKIE, SESSION_TTL, AccountId, AccountPatch, Gateway, Input, Login, NewAccount, session, valid_origin
+from panel.resin import Broker, ResinClient, RouteUnavailable
+from panel.runtime import AccountPool, RemoteRuntime
+from panel.store import LimitReached, Store
+from panel.telegram_api import router as telegram_router
+from panel.web_api import router as web_router, sockets
+
+
+class Panel:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.store = Store(settings.data, settings.master_key)
+        self.broker = Broker(self.store)
+        self.remote = RemoteRuntime(settings)
+        if settings.mode == "demo":
+            seed(self.store, settings.data)
+            self.runtime = DemoRuntime(self.store)
+        else:
+            self.runtime = self.remote
+        self.pool = AccountPool(self.store, self.broker, self.runtime, settings)
+        self.login_attempts: dict[str, deque] = {}
+        self.pages: dict[str, dict] = {}
+        self.payments: dict[str, dict] = {}
+        self.uploads: dict[tuple[str, str], dict] = {}
+        self.page_lock = asyncio.Lock()
+        self.reaper: asyncio.Task | None = None
+        self.closing = False
+
+    async def start(self) -> None:
+        if self.settings.mode == "live":
+            await self.broker.start(self.settings.broker_bind, self.settings.broker_port)
+        await self.pool.start()
+        self.reaper = asyncio.create_task(self.expire_pages())
+
+    async def close(self) -> None:
+        self.closing = True
+        if self.reaper:
+            self.reaper.cancel()
+            await asyncio.gather(self.reaper, return_exceptions=True)
+        await asyncio.gather(*(self.close_page(account) for account in list(self.pages)), return_exceptions=True)
+        await self.pool.close()
+        await self.broker.stop()
+        await self.remote.close()
+        if self.runtime is not self.remote:
+            await self.runtime.close()
+
+    async def expire_pages(self) -> None:
+        while True:
+            await asyncio.sleep(4)
+            for account, page in list(self.pages.items()):
+                max_age = 300 if page["status"] == "queued" else 25
+                if not page["attached"] and time.monotonic() - page["created"] >= max_age:
+                    await asyncio.gather(self.close_page(account, page["id"]), return_exceptions=True)
+            async with self.page_lock:
+                await self.start_queued_pages()
+
+    def browser_count(self) -> int:
+        return sum(page["status"] == "ready" for page in self.pages.values())
+
+    async def start_queued_pages(self) -> None:
+        if self.closing:
+            return
+        for account, page in self.pages.items():
+            if self.browser_count() >= self.settings.max_browsers:
+                return
+            if page["status"] != "queued":
+                continue
+            try:
+                await self.pool.require(account)
+                await self.remote.request(
+                    "PUT", self.remote.browser(account, page["id"]), json=page["spec"],
+                )
+            except HTTPException as error:
+                if error.status_code == 429:
+                    return
+                page["status"] = "blocked"
+                page["reason"] = str(error.detail)
+                self.pool.browser_accounts.discard(account)
+            else:
+                page["status"] = "ready"
+            page["created"] = time.monotonic()
+            page.pop("spec")
+
+    async def close_page(self, account: str, expected: str | None = None) -> None:
+        async with self.page_lock:
+            if expected and self.pages.get(account, {}).get("id") != expected:
+                return
+            page = self.pages.pop(account, None)
+            self.pool.browser_accounts.discard(account)
+            if page and page["status"] == "ready" and self.settings.mode == "live":
+                await self.remote.request("DELETE", self.remote.browser(account, page["id"]))
+            await self.start_queued_pages()
+
+    def account(self, account_id: str) -> dict:
+        account = self.store.account(account_id)
+        if not account:
+            raise HTTPException(404, "账号不存在")
+        return account
+
+    def account_view(self, account: dict, include_auth: bool = False) -> dict:
+        view = self.pool.snapshot(account["id"])
+        if not include_auth:
+            view.pop("auth", None)
+        if self.settings.mode == "demo" and account["gateway_id"] and view["status"] == "online":
+            view["egress"] = {"status": "verified", "ip": "198.51.100.24", "checked_at": time.time(), "reason": None}
+        return {**account, **view, "pinned": bool(account["pinned"])}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    os.umask(0o077)
+    panel = Panel(Settings.from_env())
+    app.state.panel = panel
+    await panel.start()
+    try:
+        yield
+    finally:
+        await panel.close()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+api = APIRouter(prefix="/api", dependencies=[Depends(session)])
+
+
+@app.middleware("http")
+async def browser_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    if request.url.path.startswith("/api"):
+        response.headers.setdefault("Cache-Control", "private, no-store")
+    else:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+            "frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
+        )
+    return response
+
+
+@app.get("/api/health")
+async def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/session")
+async def current_session(request: Request):
+    panel = request.app.state.panel
+    token = request.cookies.get(COOKIE, "")
+    return {
+        "authenticated": panel.store.session_valid(token),
+        "demo": panel.settings.mode == "demo",
+        "username": panel.settings.username if panel.store.session_valid(token) else None,
+    }
+
+
+@app.post("/api/session")
+async def login(request: Request, response: Response, body: Login):
+    panel = request.app.state.panel
+    settings = panel.settings
+    if request.headers.get("x-panel-request") != "1" or not valid_origin(request, settings.public_origin):
+        raise HTTPException(403, "请求来源无效")
+    source = request.client.host if request.client else "local"
+    now = time.monotonic()
+    for address, history in list(panel.login_attempts.items()):
+        if history and history[-1] < now - 300:
+            del panel.login_attempts[address]
+    history = panel.login_attempts.setdefault(source, deque(maxlen=8))
+    if len(history) == history.maxlen and history[0] > now - 300:
+        raise HTTPException(429, "登录尝试过多，请稍后再试")
+    valid_user = hmac.compare_digest(body.username.encode(), settings.username.encode())
+    valid_password = hmac.compare_digest(body.password.encode(), settings.password.encode())
+    if not valid_user or not valid_password:
+        history.append(now)
+        raise HTTPException(401, "用户名或密码错误")
+    panel.login_attempts.pop(source, None)
+    token = secrets.token_urlsafe(32)
+    panel.store.put_session(token, SESSION_TTL)
+    response.set_cookie(COOKIE, token, max_age=SESSION_TTL, secure=settings.secure_cookies, httponly=True, samesite="strict")
+    return {"authenticated": True, "username": settings.username, "demo": settings.mode == "demo"}
+
+
+@api.delete("/session")
+async def logout(request: Request, response: Response):
+    panel = request.app.state.panel
+    panel.store.drop_session(request.cookies.get(COOKIE, ""))
+    response.delete_cookie(COOKIE, secure=panel.settings.secure_cookies, httponly=True, samesite="strict")
+    return {"authenticated": False}
+
+
+@api.get("/state")
+async def state(request: Request):
+    panel = request.app.state.panel
+    return {
+        "accounts": [panel.account_view(account) for account in panel.store.accounts()],
+        "gateways": panel.store.gateways(),
+        "limits": {"accounts": panel.settings.max_accounts, "online": panel.settings.max_online,
+                   "browsers": panel.settings.max_browsers},
+        "queue": len(panel.pool.waiting), "active_browsers": panel.browser_count(),
+    }
+
+
+@api.post("/gateways", status_code=201)
+async def create_gateway(request: Request, body: Gateway):
+    return request.app.state.panel.store.create_gateway(body.model_dump())
+
+
+@api.post("/gateways/{gateway_id}/check")
+async def test_gateway(request: Request, gateway_id: str):
+    panel = request.app.state.panel
+    gateway = panel.store.gateway(gateway_id, secrets=panel.settings.mode == "live")
+    if not gateway:
+        raise HTTPException(404, "代理不存在")
+    if panel.settings.mode == "demo":
+        return {"connected": True, "demo": True}
+    try:
+        platform = await ResinClient(gateway, panel.broker.http).platform()
+        return {"connected": True, "platform_id": platform}
+    except RouteUnavailable as error:
+        raise HTTPException(502, str(error)) from None
+
+
+@api.delete("/gateways/{gateway_id}")
+async def delete_gateway(request: Request, gateway_id: str):
+    try:
+        if not request.app.state.panel.store.delete_gateway(gateway_id):
+            raise HTTPException(404, "代理不存在")
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "请先解除使用该代理的账号绑定") from None
+    return {"deleted": True}
+
+
+class BulkBindings(Input):
+    account_ids: list[str] = Field(min_length=1, max_length=100)
+    gateway_id: str
+
+
+@api.put("/bindings")
+async def bind_accounts(request: Request, body: BulkBindings):
+    panel = request.app.state.panel
+    if not panel.store.gateway(body.gateway_id):
+        raise HTTPException(404, "代理不存在")
+    if any(not panel.store.account(account) for account in body.account_ids):
+        raise HTTPException(404, "部分账号已不存在")
+    updated = []
+    unavailable = []
+    for identity in dict.fromkeys(body.account_ids):
+        try:
+            async with panel.pool.lock(identity):
+                record = panel.account(identity)
+                if record["gateway_id"] != body.gateway_id:
+                    await panel.close_page(identity)
+                    await panel.pool.stop_locked(identity)
+                    record = panel.store.update_account(identity, {"gateway_id": body.gateway_id})
+                if record["pinned"]:
+                    await panel.pool.enqueue(record)
+                updated.append(identity)
+        except (HTTPException, sqlite3.IntegrityError):
+            unavailable.append(identity)
+    return {"updated": updated, "unavailable": unavailable}
+
+
+@api.post("/accounts", status_code=201)
+async def create_account(request: Request, body: NewAccount):
+    panel = request.app.state.panel
+    try:
+        account = panel.store.create_account(
+            body.name, body.grouping.strip(), str(body.gateway_id) if body.gateway_id else None, panel.settings.max_accounts,
+        )
+    except sqlite3.IntegrityError:
+        raise HTTPException(422, "绑定的 Resin 网关不存在") from None
+    except LimitReached:
+        raise HTTPException(409, "账号数量已达到 1,000 个") from None
+    return panel.account_view(account, include_auth=True)
+
+
+@api.get("/accounts/{account_id}")
+async def get_account(request: Request, account: AccountId):
+    panel = request.app.state.panel
+    return panel.account_view(panel.account(account), include_auth=True)
+
+
+@api.patch("/accounts/{account_id}")
+async def edit_account(request: Request, account: AccountId, body: AccountPatch):
+    panel = request.app.state.panel
+    values = body.model_dump(exclude_unset=True, mode="json")
+    for field in ("name", "grouping", "pinned"):
+        if field in values and values[field] is None:
+            raise HTTPException(422, "账号字段不能设置为空值")
+    if "name" in values:
+        values["name"] = values["name"].strip()
+        if not values["name"]:
+            raise HTTPException(422, "账号名称不能为空")
+    async with panel.pool.lock(account):
+        prior = panel.account(account)
+        if "gateway_id" in values and values["gateway_id"] != prior["gateway_id"]:
+            if values["gateway_id"] and not panel.store.gateway(values["gateway_id"]):
+                raise HTTPException(422, "绑定的 Resin 网关不存在")
+            await panel.close_page(account)
+            await panel.pool.stop_locked(account)
+        updated = panel.store.update_account(account, values)
+        if updated["pinned"] and (updated["gateway_id"] or panel.settings.mode == "demo"):
+            await panel.pool.enqueue(updated)
+    return panel.account_view(updated, include_auth=True)
+
+
+@api.post("/accounts/{account_id}/connect")
+async def connect_account(request: Request, account: AccountId):
+    panel = request.app.state.panel
+    record = panel.account(account)
+    async with panel.pool.lock(account):
+        await panel.pool.enqueue(record)
+    return panel.account_view(record, include_auth=True)
+
+
+@api.post("/accounts/{account_id}/disconnect")
+async def disconnect_account(request: Request, account: AccountId):
+    panel = request.app.state.panel
+    async with panel.pool.lock(account):
+        panel.account(account)
+        await panel.close_page(account)
+        await panel.pool.stop_locked(account)
+        record = panel.store.update_account(account, {"pinned": False})
+    return panel.account_view(record, include_auth=True)
+
+
+@api.post("/accounts/{account_id}/route")
+async def check_route(request: Request, account: AccountId):
+    panel = request.app.state.panel
+    async with panel.pool.lock(account):
+        record = panel.account(account)
+        if panel.settings.mode == "demo":
+            if not record["gateway_id"]:
+                raise HTTPException(409, "请先绑定 Resin")
+            return {"ip": "198.51.100.24", "status": "verified", "checked_at": time.time(), "demo": True}
+        gateway = panel.store.gateway(record["gateway_id"], secrets=True) if record["gateway_id"] else None
+        if not gateway:
+            raise HTTPException(409, "请先绑定 Resin")
+        route = panel.broker.bind(account, gateway)
+        try:
+            return await route.probe()
+        except RouteUnavailable as error:
+            raise HTTPException(502, str(error)) from None
+        finally:
+            if account not in panel.pool.active:
+                await panel.broker.remove(account)
+
+
+@api.delete("/accounts/{account_id}")
+async def remove_account(request: Request, account: AccountId):
+    panel = request.app.state.panel
+    async with panel.pool.lock(account):
+        panel.account(account)
+        await panel.close_page(account)
+        await panel.pool.stop_locked(account)
+        if panel.settings.mode == "live":
+            await panel.remote.request("DELETE", f"{panel.remote.telegram(account)}/storage")
+            await panel.remote.request("DELETE", f"{panel.settings.browser_runtime}/internal/storage/{account}")
+        panel.store.delete_account(account)
+    return {"deleted": True}
+
+
+app.include_router(api)
+app.include_router(telegram_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(web_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(sockets, prefix="/api")
+
+DIST = Path(os.environ.get("PANEL_FRONTEND_DIR", "frontend/dist")).resolve()
+if (DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+
+
+@app.get("/{page:path}", include_in_schema=False)
+async def frontend(page: str):
+    if page == "api" or page.startswith("api/") or not (DIST / "index.html").is_file():
+        raise HTTPException(404, "页面不存在")
+    return FileResponse(DIST / "index.html")

@@ -1,0 +1,59 @@
+import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { ArrowUpRight, CircleAlert, Inbox, X } from 'lucide-react'
+import type { Egress, Status } from './api'
+
+const STATUS: Record<Status, string> = {
+  online: '在线', offline: '离线', queued: '排队中',
+  connecting: '连接中', authorization: '待登录', blocked: '出口阻断',
+}
+
+export function StatusPill({ status }: { status: Status }) {
+  return <span className={`pill status-${status}`}><i />{STATUS[status]}</span>
+}
+
+export function Avatar({ name, seed = 0, small = false }: { name: string; seed?: number; small?: boolean }) {
+  const glyph = /[\u3400-\u9fff]/u.test(name) ? name.slice(0, 2) : name.split(/\s+/).map((n) => n[0]).join('').slice(0, 2)
+  const color = (Array.from(name).reduce((total, char) => total + char.charCodeAt(0), seed) % 6 + 6) % 6
+  return <span className={`avatar tone-${color} ${small ? 'avatar-small' : ''}`} aria-hidden="true">{glyph || 'T'}</span>
+}
+
+export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+  return <div className="empty"><span className="empty-mark"><Inbox size={24} /></span><h3>{title}</h3>{children}</div>
+}
+
+export function Modal({ title, description, onClose, children, wide = false }: {
+  title: string; description?: string; onClose: () => void; children: ReactNode; wide?: boolean
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const id = useId()
+  useEffect(() => {
+    const dialog = ref.current
+    dialog?.showModal()
+    return () => { if (dialog?.open) dialog.close() }
+  }, [])
+  return <dialog ref={ref} className={`modal ${wide ? 'modal-wide' : ''}`} aria-labelledby={id}
+    onCancel={(event) => { event.preventDefault(); onClose() }}
+    onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    <div className="modal-inner">
+      <div className="modal-heading"><div><h2 id={id}>{title}</h2>{description ? <p>{description}</p> : null}</div>
+        <button className="icon-button" aria-label="关闭" onClick={onClose}><X size={19} /></button>
+      </div>
+      {children}
+    </div>
+  </dialog>
+}
+
+export function Err({ message }: { message: string }) {
+  return message ? <div className="error-line" role="alert"><CircleAlert size={16} />{message}</div> : null
+}
+
+export function ExitValue({ route }: { route: Egress | null }) {
+  return route?.ip
+    ? <span className={`exit-value ${route.status === 'blocked' ? 'exit-stale' : ''}`}><ArrowUpRight size={13} /><code>{route.ip}</code></span>
+    : <span className="muted">—</span>
+}
+
+export function dateLabel(timestamp?: number) {
+  if (!timestamp) return '—'
+  return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(timestamp * 1000)
+}

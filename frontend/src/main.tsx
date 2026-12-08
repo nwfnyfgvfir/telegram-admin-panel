@@ -1,0 +1,128 @@
+import { StrictMode, Suspense, lazy, useCallback, useEffect, useState, type FormEvent } from 'react'
+import { createRoot } from 'react-dom/client'
+import { Activity, ArrowRight, Cable, CheckCircle2, ChevronRight, CircleAlert, Layers3, LogOut, MessageCircle, RefreshCw, X } from 'lucide-react'
+import { Accounts, AccountEditor } from './Accounts'
+import { Gateways } from './Gateways'
+import { api, errorText, post, type Account, type Notify, type Session, type Workspace } from './api'
+import { Avatar, Err } from './ui'
+import './styles.css'
+
+const Chats = lazy(() => import('./Chats'))
+type View = 'accounts' | 'chats' | 'gateways'
+const NAV = [
+  { key: 'accounts', name: '账号管理', icon: Layers3 },
+  { key: 'chats', name: 'Telegram 对话', icon: MessageCircle },
+  { key: 'gateways', name: 'Resin 网关', icon: Cable },
+] satisfies { key: View; name: string; icon: typeof Layers3 }[]
+
+function Brand() {
+  return <div className="brand"><span className="brand-icon"><Layers3 size={24} strokeWidth={1.8} /></span><div><strong>会话工作台</strong><small>Telegram 管理面板</small></div></div>
+}
+
+function SignIn({ demo, onSignIn }: { demo: boolean; onSignIn: (session: Session) => void }) {
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function authenticate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    setBusy(true)
+    setError('')
+    try {
+      onSignIn(await post<Session>('/session', { username: fields.get('username'), password: fields.get('password') }))
+    } catch (error) { setError(errorText(error)) }
+    finally { setBusy(false) }
+  }
+  return <main className="sign-in"><div className="sign-in-aside"><Brand /><div className="sign-in-art"><Layers3 strokeWidth={0.7} /></div></div>
+    <div className="sign-in-body"><div className="sign-in-card"><h1>登录工作台</h1><p>{demo ? '演示环境使用本地示例账号。' : '使用管理员凭据继续。'}</p>
+      <form className="form" onSubmit={authenticate}>
+        <label>用户名<input name="username" autoComplete="username" required autoFocus defaultValue={demo ? 'admin' : undefined} /></label>
+        <label>密码<input name="password" type="password" autoComplete="current-password" required defaultValue={demo ? 'demo-workspace' : undefined} /></label>
+        <Err message={error} /><button className="button primary" disabled={busy}>{busy ? '登录中…' : '登录'}<ArrowRight size={17} /></button>
+      </form></div></div></main>
+}
+
+function App() {
+  const [session, setSession] = useState<Session | null>(null)
+  const [data, setData] = useState<Workspace | null>(null)
+  const [view, setView] = useState<View>('accounts')
+  const [focus, setFocus] = useState<string | null>(null)
+  const [editor, setEditor] = useState<Account | 'new' | null>(null)
+  const [bootError, setBootError] = useState('')
+  const [toast, setToast] = useState<{ message: string; kind: 'info' | 'error' } | null>(null)
+  const notify: Notify = useCallback((message, kind = 'info') => setToast({ message, kind }), [])
+
+  const getSession = useCallback(async () => {
+    try { setSession(await api<Session>('/session')); setBootError('') }
+    catch (error) { setBootError(errorText(error)) }
+  }, [])
+  useEffect(() => { void getSession() }, [getSession])
+  useEffect(() => {
+    const clear = () => { setSession((prior) => prior ? { ...prior, authenticated: false } : prior); setData(null) }
+    window.addEventListener('panel-session-expired', clear)
+    return () => window.removeEventListener('panel-session-expired', clear)
+  }, [])
+  const refresh = useCallback(async (signal?: AbortSignal) => {
+    try { setData(await api<Workspace>('/state', { signal })) }
+    catch (error) { if (!signal?.aborted) notify(errorText(error), 'error') }
+  }, [notify])
+  const authenticated = session?.authenticated ?? false
+  useEffect(() => {
+    if (!authenticated) return
+    const controller = new AbortController()
+    void refresh(controller.signal)
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(controller.signal) }, 3500)
+    return () => { window.clearInterval(timer); controller.abort() }
+  }, [authenticated, refresh])
+  useEffect(() => {
+    if (!toast) return
+    const timeout = window.setTimeout(() => setToast(null), 4200)
+    return () => window.clearTimeout(timeout)
+  }, [toast])
+
+  async function logOut() {
+    try {
+      await api('/session', { method: 'DELETE' })
+      setSession((prior) => prior ? { ...prior, authenticated: false } : prior)
+      setData(null)
+      setFocus(null)
+      setEditor(null)
+    } catch (error) { notify(errorText(error), 'error') }
+  }
+  function openAccount(account: Account) { setFocus(account.id); setView('chats') }
+
+  if (!session) return <div className="boot"><Layers3 size={29} />{bootError ? <><Err message={bootError} /><button className="button secondary" onClick={() => void getSession()}>重试</button></> : '连接管理面板…'}</div>
+  if (!session.authenticated) return <SignIn demo={session.demo} onSignIn={setSession} />
+  const nav = NAV.find((item) => item.key === view)!
+  return <div className="workspace">
+    <aside className="sidebar">
+      <Brand />
+      <nav aria-label="工作台导航">{NAV.map(({ key, name, icon: Icon }) => <button key={key} className={`nav-button ${view === key ? 'active' : ''}`}
+        aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}><Icon size={19} /><span>{name}</span>{view === key ? <ChevronRight size={15} className="nav-arrow" /> : null}</button>)}</nav>
+      <div className="sidebar-bottom">
+        <div className="runtime-marker"><Activity size={15} /><div><strong>{session.demo ? '演示环境' : '自托管工作台'}</strong><small>{session.demo ? '示例数据仅供预览' : '单管理员'}</small></div></div>
+      </div>
+    </aside>
+    <div className="main-column">
+      <header className="topbar">
+        <div className="breadcrumb"><span>工作台</span><ChevronRight size={14} /><strong>{nav.name}</strong></div>
+        <div className="top-actions"><button className="icon-button" aria-label="刷新工作台" title="刷新工作台" onClick={() => void refresh()}><RefreshCw size={17} /></button>
+          <span className="top-divider" /><Avatar name={session.username || '管理员'} small /><span className="admin-name">{session.username}</span>
+          <button className="icon-button" aria-label="退出管理面板" title="退出管理面板" onClick={() => void logOut()}><LogOut size={17} /></button></div>
+      </header>
+      <main className={`main-content ${view === 'chats' ? 'chat-content' : ''}`}>
+        {data ? view === 'accounts' ? <Accounts data={data} onNew={() => setEditor('new')} onOpen={openAccount} onDetails={setEditor} onChange={() => void refresh()} notify={notify} />
+          : view === 'gateways' ? <Gateways data={data} onChange={() => void refresh()} notify={notify} />
+          : <Suspense fallback={<div className="boot">加载对话…</div>}><Chats data={data} selected={focus} onSelect={setFocus} notify={notify} onAccountSettings={setEditor} /></Suspense>
+          : <div className="boot">加载工作台…</div>}
+      </main>
+      {data && editor ? <AccountEditor key={editor === 'new' ? 'new' : editor.id} account={editor === 'new' ? undefined : editor}
+        gateways={data.gateways} onClose={() => setEditor(null)} onSaved={() => void refresh()} notify={notify} /> : null}
+    </div>
+    {toast ? <div className={`toast ${toast.kind === 'error' ? 'toast-error' : ''}`} role="status">
+      {toast.kind === 'error' ? <CircleAlert size={18} /> : <CheckCircle2 size={18} />}<span>{toast.message}</span>
+      <button className="icon-button" aria-label="关闭提示" onClick={() => setToast(null)}><X size={16} /></button>
+    </div> : null}
+  </div>
+}
+
+createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>)

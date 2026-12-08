@@ -1,0 +1,16 @@
+.env
+data/
+.conda/
+frontend/node_modules/
+frontend/dist/
+**/__pycache__/
+*.py[cod]
+tests/
+.pytest_cache/
+.coverage
+coverage/
+htmlcov/
+test-results/
+playwright-report/
+test-logs/
+test-tmp/
