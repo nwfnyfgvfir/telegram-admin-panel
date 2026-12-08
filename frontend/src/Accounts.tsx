@@ -1,5 +1,5 @@
 import { useDeferredValue, useState, type FormEvent } from 'react'
-import { Activity, ArrowDownUp, ArrowUpRight, Check, ChevronLeft, ChevronRight, CirclePlus, Layers3, Plus, Radio, Search, Server, Settings2 } from 'lucide-react'
+import { Activity, ArrowUpRight, Check, ChevronLeft, ChevronRight, CirclePlus, Layers3, Plus, Radio, Search, Server, Settings2 } from 'lucide-react'
 import { api, errorText, patch, post, type Account, type Egress, type Gateway, type Notify, type Workspace } from './api'
 import { Avatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill } from './ui'
 
@@ -68,7 +68,7 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
       {visible.length ? <div className="table-scroll">
         <table>
           <thead><tr><th><span><input aria-label="选择当前页账号" type="checkbox" checked={pageSelected}
-            onChange={(event) => toggle(visible.map((account) => account.id), event.target.checked)} />账号 <ArrowDownUp size={11} /></span></th><th>分组</th><th>会话</th><th>Resin 网关</th><th>出口 IP</th><th className="right">操作</th></tr></thead>
+            onChange={(event) => toggle(visible.map((account) => account.id), event.target.checked)} />账号</span></th><th>分组</th><th>会话</th><th>Resin 网关</th><th>出口 IP</th><th className="right">操作</th></tr></thead>
           <tbody>{visible.map((account) => {
             const gateway = account.gateway_id ? gateways.get(account.gateway_id) : null
             return <tr key={account.id}>

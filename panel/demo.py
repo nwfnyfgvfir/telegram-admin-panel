@@ -55,7 +55,7 @@ class DemoRuntime:
         self.active: dict[str, dict] = {}
         self.messages: dict[tuple[str, int], list[dict]] = {}
         self.updates: dict[str, list[dict]] = defaultdict(list)
-        self.counter = 2000
+        self.counter = max(chat_id for chat_id, *_ in CHAT_FIXTURES) * 10 + 3
 
     async def start(self, account_id: str, _key: str, _token: str) -> dict:
         account = self.store.account(account_id)
@@ -131,6 +131,7 @@ class DemoRuntime:
             self.counter += 1
             content = body["input_message_content"]
             item = message(chat_id, content.get("text", {}).get("text", "文件"), body.get("message_id", self.counter), True)
+            item["date"] = int(time.time())
             if content["@type"] == "inputMessagePoll":
                 item["content"] = {"@type": "messagePoll", "poll": {
                     "question": content["question"], "options": [

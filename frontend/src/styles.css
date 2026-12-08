@@ -207,6 +207,7 @@ tbody tr:hover { background: #f9fbf8; }
 .chat-heading-actions { margin-left: auto; display: flex; gap: 5px; }
 .chat-search { padding: 8px 14px; border-bottom: 1px solid var(--line); }
 .messages { flex: 1; overflow: auto; padding: 17px 19px; background: #f1f5ef; }
+.message-stack { display: flex; flex-direction: column; justify-content: flex-end; min-height: 100%; }
 .history-more { margin: 0 auto 13px; display: flex; }
 .message-row { display: flex; align-items: flex-end; gap: 4px; margin: 7px 0; }
 .message-row.outgoing { flex-direction: row-reverse; }
@@ -279,4 +280,9 @@ tbody tr:hover { background: #f9fbf8; }
   .chat-shell:has(.auth-stage) { grid-template-rows: auto 1fr; }.chat-shell:not(.mobile-open):not(:has(.auth-stage)) .chat-main { display: none; }
   .chat-shell.mobile-open:not(:has(.auth-stage)) .chat-list { display: none; }.mobile-back { display: inline-flex; }
   .modal-inner { padding: 14px; }.tools-layout { grid-template-columns: 112px minmax(0, 1fr); }.bubble { max-width: 88%; }
+  .account-panel table { min-width: 0; }
+  .account-panel :is(th, td):is(:nth-child(2), :nth-child(4), :nth-child(5)) { display: none; }
+  .account-panel :is(th, td) { padding-inline: 8px; }
+  .profile-cell strong, .profile-cell small { max-width: clamp(69px, 23vw, 110px); }
+  .row-actions .icon-button { display: none; }
 }

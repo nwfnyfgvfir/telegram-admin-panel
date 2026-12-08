@@ -162,7 +162,8 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
     }
     if (item.message && item.message.chat_id === chatId) {
       const incoming = item.message
-      setHistory((old) => [incoming, ...old.filter((previous) => previous.id !== incoming.id && previous.id !== item.old_message_id)].sort((a, b) => b.id - a.id))
+      setHistory((old) => [incoming, ...old.filter((previous) => previous.id !== incoming.id && previous.id !== item.old_message_id)]
+        .sort((a, b) => b.date - a.date || b.id - a.id))
     } else if (item.chat_id === chatId && item['@type'] === 'updateDeleteMessages') {
       setHistory((old) => old.filter((message) => !item.message_ids?.includes(message.id)))
     } else if (item.chat_id === chatId && item['@type'] === 'updateMessageContent' && item.new_content) {
@@ -333,7 +334,7 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
             <option value="">全部话题</option>{topics.map(({ info }) => <option key={info.forum_topic_id} value={info.forum_topic_id}>{info.name}</option>)}</select></div> : null}
           {historySearch ? <div className="chat-search"><label className="search-field"><Search size={15} /><input autoFocus aria-label="关键词" placeholder="输入关键词" value={searchText}
             onChange={(event) => setSearchText(event.target.value)} /></label></div> : null}
-          <div className="messages" ref={messagesRef}>
+          <div className="messages" ref={messagesRef}><div className="message-stack">
             {older ? <button className="button secondary compact history-more" disabled={loadingHistory} onClick={() => void loadHistory(older)}>加载较早消息</button> : null}
             {!history.length ? <Empty title={loadingHistory ? '正在加载消息…' : '没有消息'} /> : null}
             {history.slice().reverse().map((message) => <MessageBubble key={message.id} path={path} message={message}
@@ -345,7 +346,7 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
                 .then(() => loadHistory()).catch((error: unknown) => notify(errorText(error), 'error')) }} />)}
             {sponsored.map((item) => <div className="sponsored" key={item.message_id}><strong>赞助消息</strong> {item.sponsor?.name}
               <MessageContent path={path} content={item.content} onLink={setLink} /></div>)}
-          </div>
+          </div></div>
           <div className="compose">
             <Err message={chatError} />{flooded ? <p className="state-note">Telegram 要求等待至 {dateLabel(state.flood_until ?? 0)}。</p> : null}
             {draftContext ? <div className="draft-anchor"><span>{draftContext.mode === 'reply' ? '回复' : '编辑'} · {contentText(draftContext.message.content).slice(0, 75)}</span>
