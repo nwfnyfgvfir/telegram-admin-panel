@@ -4,13 +4,12 @@ import asyncio
 import base64
 import json
 import os
-import platform
 import sys
 from pathlib import Path
 
 import tdjson
 
-from panel import __version__
+from panel.device import validate_tdlib_device
 
 
 def emit(message: dict) -> None:
@@ -40,6 +39,11 @@ async def main() -> None:
         tdjson.td_send(client, json.dumps(request, ensure_ascii=True).encode())
 
     proxy = settings["proxy"]
+    try:
+        device = validate_tdlib_device(settings["device"])
+    except (KeyError, ValueError) as error:
+        emit({"@type": "runtimeError", "message": "TDLib 设备指纹无效", "reason": str(error)})
+        return
     send({"@type": "setNetworkType", "type": {"@type": "networkTypeNone"}, "@extra": "network-off"})
     send({
         "@type": "addProxy",
@@ -60,10 +64,7 @@ async def main() -> None:
         "use_message_database": True,
         "use_secret_chats": True,
         "api_id": settings["api_id"], "api_hash": settings["api_hash"],
-        "system_language_code": settings["language"],
-        "device_model": f"{platform.system()} {platform.machine()}",
-        "system_version": platform.release(),
-        "application_version": __version__,
+        **device,
         "@extra": "parameters",
     })
 
@@ -87,6 +88,7 @@ async def main() -> None:
                 else:
                     initialized.add(extra)
                     if initialized == {"network-off", "proxy", "parameters"} and not configured.is_set():
+                        emit({"@type": "runtimeDevice", "device": device})
                         send({"@type": "setNetworkType", "type": {"@type": "networkTypeOther"}})
                         configured.set()
                 continue
@@ -94,6 +96,8 @@ async def main() -> None:
                 state = obj["authorization_state"]["@type"]
                 if state == "authorizationStateReady":
                     send({"@type": "getMe", "@extra": "current-user"})
+                    send({"@type": "setOption", "name": "notification_group_count_max",
+                          "value": {"@type": "optionValueInteger", "value": "25"}})
                 elif state == "authorizationStateClosed":
                     emit(obj)
                     return

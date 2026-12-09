@@ -26,10 +26,12 @@ services:
     environment:
       PANEL_MODE: live
       PANEL_DATA_DIR: /data/panel
-      PANEL_MASTER_KEY: ${PANEL_MASTER_KEY:?Set PANEL_MASTER_KEY}
+      PANEL_MASTER_KEY: ${PANEL_MASTER_KEY:-}
+      PANEL_MASTER_KEY_FILE: /data/panel/master.key
       PANEL_ADMIN_USERNAME: ${PANEL_ADMIN_USERNAME:-admin}
       PANEL_ADMIN_PASSWORD: ${PANEL_ADMIN_PASSWORD:?Set PANEL_ADMIN_PASSWORD}
-      PANEL_INTERNAL_TOKEN: ${PANEL_INTERNAL_TOKEN:?Set PANEL_INTERNAL_TOKEN}
+      PANEL_INTERNAL_TOKEN: ${PANEL_INTERNAL_TOKEN:-}
+      PANEL_INTERNAL_TOKEN_FILE: /data/auth/internal.token
       PANEL_PUBLIC_ORIGIN: https://${PANEL_DOMAIN:?Set PANEL_DOMAIN}
       PANEL_MAX_ONLINE: ${PANEL_MAX_ONLINE:-32}
       PANEL_MAX_BROWSERS: ${PANEL_MAX_BROWSERS:-4}
@@ -38,8 +40,11 @@ services:
       PANEL_BROKER_HOST: 172.31.149.2
     extra_hosts:
       - host.docker.internal:host-gateway
+    ports:
+      - "${PANEL_BIND:-127.0.0.1:8000}:8000"
     volumes:
       - panel-data:/data/panel
+      - internal-auth:/data/auth
     networks:
       control:
       workers:
@@ -52,11 +57,13 @@ services:
       TG_API_ID: ${TG_API_ID:?Set TG_API_ID}
       TG_API_HASH: ${TG_API_HASH:?Set TG_API_HASH}
       TG_TEST_DC: ${TG_TEST_DC:-0}
-      PANEL_INTERNAL_TOKEN: ${PANEL_INTERNAL_TOKEN:?Set PANEL_INTERNAL_TOKEN}
+      PANEL_INTERNAL_TOKEN: ${PANEL_INTERNAL_TOKEN:-}
+      PANEL_INTERNAL_TOKEN_FILE: /data/auth/internal.token
       PANEL_MAX_ONLINE: ${PANEL_MAX_ONLINE:-32}
       PANEL_UPLOAD_LIMIT_MIB: ${PANEL_UPLOAD_LIMIT_MIB:-4096}
     volumes:
       - telegram-data:/data/tdlib
+      - internal-auth:/data/auth:ro
     networks:
       workers:
         ipv4_address: 172.31.149.3
@@ -69,27 +76,15 @@ services:
     shm_size: 512m
     environment:
       BROWSER_DATA_DIR: /data/browser
-      PANEL_INTERNAL_TOKEN: ${PANEL_INTERNAL_TOKEN:?Set PANEL_INTERNAL_TOKEN}
+      PANEL_INTERNAL_TOKEN: ${PANEL_INTERNAL_TOKEN:-}
+      PANEL_INTERNAL_TOKEN_FILE: /data/auth/internal.token
       PANEL_MAX_BROWSERS: ${PANEL_MAX_BROWSERS:-4}
     volumes:
       - browser-data:/data/browser
+      - internal-auth:/data/auth:ro
     networks:
       workers:
         ipv4_address: 172.31.149.4
-  https:
-    image: caddy:2
-    restart: unless-stopped
-    environment:
-      PANEL_DOMAIN: ${PANEL_DOMAIN:?Set PANEL_DOMAIN}
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - https-data:/data
-      - https-config:/config
-    depends_on: [panel]
-    networks: [control]
 
 networks:
   control:
@@ -101,7 +96,6 @@ networks:
 
 volumes:
   panel-data:
+  internal-auth:
   telegram-data:
   browser-data:
-  https-data:
-  https-config:

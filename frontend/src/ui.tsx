@@ -21,8 +21,8 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
   return <div className="empty"><span className="empty-mark"><Inbox size={24} /></span><h3>{title}</h3>{children}</div>
 }
 
-export function Modal({ title, description, onClose, children, wide = false }: {
-  title: string; description?: string; onClose: () => void; children: ReactNode; wide?: boolean
+export function Modal({ title, description, onClose, children, wide = false, fullscreen = false }: {
+  title: string; description?: string; onClose: () => void; children: ReactNode; wide?: boolean; fullscreen?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
@@ -31,7 +31,7 @@ export function Modal({ title, description, onClose, children, wide = false }: {
     dialog?.showModal()
     return () => { if (dialog?.open) dialog.close() }
   }, [])
-  return <dialog ref={ref} className={`modal ${wide ? 'modal-wide' : ''}`} aria-labelledby={id}
+  return <dialog ref={ref} className={`modal${wide ? ' modal-wide' : ''}${fullscreen ? ' modal-fullscreen' : ''}`} aria-labelledby={id}
     onCancel={(event) => { event.preventDefault(); onClose() }}
     onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
     <div className="modal-inner">

@@ -1,25 +1,41 @@
 import { useCallback, useDeferredValue, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
-import { Archive, ArrowLeft, ArrowUpRight, ChartNoAxesColumn, Clock3, Ellipsis, Globe2, ImagePlus, MessageCircle, Paperclip, Plus, Search, Send, Settings2, X } from 'lucide-react'
-import { api, errorText, patch, post, type Account, type Chat, type Content, type InvoiceSource, type Message, type Notify, type SponsoredMessage, type WebPage, type Workspace } from './api'
+import { Archive, ArrowLeft, ArrowUpRight, ChartNoAxesColumn, Clock3, Ellipsis, Globe2, ImagePlus, ListChecks, MessageCircle, Paperclip, Plus, Search, Send, Settings2, Smile, X } from 'lucide-react'
+import { api, errorText, patch, post, type Account, type Chat, type Content, type FormattedText, type InvoiceSource, type Message, type Notify, type SponsoredMessage, type WebPage, type Workspace } from './api'
 import { AccountTools, BrowserWindow, InvoiceWindow, MiniAppForm, PollForm, StoryForm } from './ChatTools'
-import { contentText, MessageBubble, MessageContent } from './ChatMessage'
+import { canEditCaption, contentText, MessageBubble, RichText, SponsoredCard } from './ChatMessage'
+import { CloudDraft, draftPath, findDraft, useCloudDraft } from './CloudDraft'
+import { MessageContentForm, ReactionPicker } from './MessageExtras'
+import { MessageInfo } from './MessageTools'
+import { ImageCrop, uploadAttachment, VoiceButton } from './MediaTools'
+import { StoryLibrary } from './StoryLibrary'
+import { StickerPicker } from './StickerPicker'
+import { PurchaseWindow } from './PurchaseWindow'
 import { TelegramLogin } from './TelegramLogin'
 import { Avatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill } from './ui'
 
-type DraftContext = { mode: 'reply' | 'edit'; message: Message }
+type Editing = { message: Message; text: string; format: 'plain' | 'markdown'; caption: boolean }
 type MediaType = 'photo' | 'video' | 'audio' | 'document' | 'voice'
+type LinkResult =
+  | { kind: 'external' | 'unsupported' }
+  | { kind: 'chat'; chat: Chat; draft?: string }
+  | { kind: 'profile'; chat: Chat }
+  | { kind: 'message'; chat: Chat; message: Message; topic?: number }
+  | { kind: 'invite'; title: string; member_count?: number; creates_join_request: boolean }
+  | { kind: 'invoice'; slug: string }
+  | { kind: 'mini'; bot_user_id?: number; short_name: string; start_parameter: string }
 
 export default function Chats({ data, selected, onSelect, notify, onAccountSettings }: {
   data: Workspace; selected: string | null; onSelect: (id: string) => void; notify: Notify; onAccountSettings: (account: Account) => void
 }) {
   const account = data.accounts.find((candidate) => candidate.id === selected) ?? data.accounts[0]
+  const [draftEntries] = useState(() => new Map<string, CloudDraft>())
   if (!account) return <section className="panel"><Empty title="添加账号后即可打开 Telegram 对话" /></section>
-  return <AccountChat key={account.id} account={account} accounts={data.accounts} onSelect={onSelect} notify={notify}
+  return <AccountChat key={account.id} account={account} accounts={data.accounts} draftEntries={draftEntries} onSelect={onSelect} notify={notify}
     onAccountSettings={() => onAccountSettings(account)} />
 }
 
-function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }: {
-  account: Account; accounts: Account[]; onSelect: (id: string) => void; notify: Notify; onAccountSettings: () => void
+function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAccountSettings }: {
+  account: Account; accounts: Account[]; draftEntries: Map<string, CloudDraft>; onSelect: (id: string) => void; notify: Notify; onAccountSettings: () => void
 }) {
   const path = `/accounts/${account.id}`
   const [state, setState] = useState<Account>(account)
@@ -38,21 +54,38 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
   const [historySearch, setHistorySearch] = useState(false)
   const [searchText, setSearchText] = useState('')
   const [chatError, setChatError] = useState('')
-  const [draft, setDraft] = useState('')
-  const [draftContext, setDraftContext] = useState<DraftContext | null>(null)
+  const [editing, setEditing] = useState<Editing | null>(null)
+  const [markupPreview, setMarkupPreview] = useState<FormattedText | null>(null)
   const [sendAt, setSendAt] = useState('')
   const [schedule, setSchedule] = useState(false)
   const [sending, setSending] = useState(false)
   const [attachment, setAttachment] = useState<File | null>(null)
+  const [progress, setProgress] = useState<number | null>(null)
+  const [crop, setCrop] = useState(false)
+  const [clip, setClip] = useState(false)
+  const [clipStart, setClipStart] = useState('')
+  const [clipEnd, setClipEnd] = useState('')
   const [media, setMedia] = useState<MediaType>('document')
   const [action, setAction] = useState<'account' | 'chat' | null>(null)
   const [web, setWeb] = useState<WebPage | null>(null)
   const [invoice, setInvoice] = useState<InvoiceSource | null>(null)
   const [mini, setMini] = useState(false)
   const [story, setStory] = useState(false)
+  const [storyLibrary, setStoryLibrary] = useState<{ label: string; id?: number } | null>(null)
+  const [stickerPicker, setStickerPicker] = useState(false)
+  const [purchase, setPurchase] = useState(false)
   const [poll, setPoll] = useState(false)
+  const [extra, setExtra] = useState(false)
+  const [reactionPicker, setReactionPicker] = useState<Message | null>(null)
+  const [closePoll, setClosePoll] = useState<Message | null>(null)
   const [botLogin, setBotLogin] = useState<{ message: Message; row: number; column: number; domain: string; request_write_access: boolean } | null>(null)
   const [link, setLink] = useState<string | null>(null)
+  const [invite, setInvite] = useState<{ url: string; title: string; member_count?: number; creates_join_request: boolean } | null>(null)
+  const [profile, setProfile] = useState<Chat | null>(null)
+  const [messageInfo, setMessageInfo] = useState<Message | null>(null)
+  const [highlighted, setHighlighted] = useState<Message | null>(null)
+  const [selection, setSelection] = useState<Set<number> | null>(null)
+  const [batch, setBatch] = useState<'forward' | 'delete' | null>(null)
   const [forward, setForward] = useState<Message | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Message | null>(null)
   const [sponsored, setSponsored] = useState<SponsoredMessage[]>([])
@@ -63,20 +96,40 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
   const fileInput = useRef<HTMLInputElement>(null)
   const messagesRef = useRef<HTMLDivElement>(null)
   const operation = useRef<string | null>(null)
+  const operationPayload = useRef<string | null>(null)
+  const batchOperation = useRef<string | null>(null)
   const uploaded = useRef<string | null>(null)
+  const uploadIdentity = useRef<string | null>(null)
+  const chatView = useRef(0)
+  const connectionView = useRef(0)
+  const connectionPending = useRef(false)
+  const sendResults = useRef(new Map<number, boolean>())
+  const pendingOperation = useRef<{ message: number; id: string } | null>(null)
   const chatId = chat?.id
   const query = useDeferredValue(chatSearch)
   const phrase = useDeferredValue(searchText)
   const connected = state.auth?.['@type'] === 'authorizationStateReady' && state.status !== 'blocked'
+  const cloud = useCloudDraft(draftEntries, connected && chatId ? draftPath(path, chatId, topicId) : null)
+  const draft = editing?.text ?? cloud.view.value.text
+  const format = editing?.format ?? cloud.view.value.format
+  const replyId = cloud.view.value.reply_id
+  const reply = replyId ? history.find((item) => item.id === replyId) : null
+  const draftUnavailable = !cloud.view.loaded || cloud.view.unsupported
   const channel = chat?.type.is_channel ?? false
   const lastId = history[0]?.id
 
   const connect = useCallback(async () => {
+    if (connectionPending.current) return
+    connectionPending.current = true
+    const version = connectionView.current
     setConnecting(true)
     setConnectError('')
-    try { setState(await post<Account>(`${path}/connect`)) }
+    try {
+      const latest = await post<Account>(`${path}/connect`)
+      if (connectionView.current === version) setState(latest)
+    }
     catch (error) { setConnectError(errorText(error)) }
-    finally { setConnecting(false) }
+    finally { connectionPending.current = false; setConnecting(false) }
   }, [path])
   const initialConnect = useEffectEvent(() => {
     if (account.status === 'offline' && account.gateway_id) void connect()
@@ -101,6 +154,7 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
 
   const loadHistory = useCallback(async (before = 0, signal?: AbortSignal) => {
     if (!chatId) return
+    const view = chatView.current
     if (!before) setChatError('')
     setLoadingHistory(true)
     const oldHeight = messagesRef.current?.scrollHeight ?? 0
@@ -108,16 +162,24 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
       const topic = topicId ? `&forum_topic=${topicId}` : ''
       const result = await api<{ items: Message[]; next: number | null }>(
         `${path}/chats/${chatId}/history?before=${before}&query=${encodeURIComponent(phrase)}${topic}`, { signal })
-      if (signal?.aborted) return
+      if (signal?.aborted || chatView.current !== view) return
       setOlder(result.next === before ? null : result.next)
-      setHistory((old) => before ? [...old, ...result.items.filter((item) => !old.some((existing) => existing.id === item.id))] : result.items)
+      setHistory((old) => {
+        if (before) return [...old, ...result.items.filter((item) => !old.some((existing) => existing.id === item.id))]
+        if (!phrase && highlighted?.chat_id === chatId && !result.items.some((item) => item.id === highlighted.id)) {
+          return [...result.items, highlighted].sort((a, b) => b.date - a.date || b.id - a.id)
+        }
+        return result.items
+      })
       requestAnimationFrame(() => {
         const list = messagesRef.current
-        if (list) list.scrollTop = before ? list.scrollHeight - oldHeight : list.scrollHeight
+        const target = !before && highlighted ? list?.querySelector(`[data-message="${highlighted.id}"]`) : null
+        if (target) target.scrollIntoView({ block: 'nearest' })
+        else if (list) list.scrollTop = before ? list.scrollHeight - oldHeight : list.scrollHeight
       })
-    } catch (error) { if (!signal?.aborted) setChatError(errorText(error)) }
-    finally { if (!signal?.aborted) setLoadingHistory(false) }
-  }, [chatId, path, phrase, topicId])
+    } catch (error) { if (!signal?.aborted && chatView.current === view) setChatError(errorText(error)) }
+    finally { if (!signal?.aborted && chatView.current === view) setLoadingHistory(false) }
+  }, [chatId, highlighted, path, phrase, topicId])
 
   useEffect(() => {
     if (!connected) return
@@ -158,9 +220,25 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
   const onTelegram = useEffectEvent((raw: string) => {
     const item = JSON.parse(raw) as {
       '@type': string; message?: Message; chat_id?: number; message_ids?: number[]; message_id?: number
-      old_message_id?: number; new_content?: Content
+      old_message_id?: number; new_content?: Content; forum_topic_id?: number; interaction_info?: Message['interaction_info']
     }
-    if (item.message && item.message.chat_id === chatId) {
+    if (item.message && item.old_message_id && ['updateMessageSendSucceeded', 'updateMessageSendFailed'].includes(item['@type'])) {
+      const target = item.message.chat_id
+      const incomingTopic = item.message.topic_id?.forum_topic_id
+      const sent = item['@type'] === 'updateMessageSendSucceeded'
+      if (pendingOperation.current?.message === item.old_message_id) {
+        if (operation.current === pendingOperation.current.id) operation.current = null
+        pendingOperation.current = null
+      }
+      const matchingTopic = incomingTopic && draftEntries.get(draftPath(path, target, incomingTopic))?.finishSend(item.old_message_id, sent)
+      if (!matchingTopic && !draftEntries.get(draftPath(path, target, null))?.finishSend(item.old_message_id, sent) && sending) {
+        sendResults.current.set(item.old_message_id, sent)
+      }
+    }
+    if (item.chat_id === chatId && ((item['@type'] === 'updateChatDraftMessage' && !topicId)
+        || (item['@type'] === 'updateForumTopic' && item.forum_topic_id === topicId))) void cloud.entry?.refresh()
+    if (item.message && item.message.chat_id === chatId
+        && (!topicId || item.message.topic_id?.forum_topic_id === topicId)) {
       const incoming = item.message
       setHistory((old) => [incoming, ...old.filter((previous) => previous.id !== incoming.id && previous.id !== item.old_message_id)]
         .sort((a, b) => b.date - a.date || b.id - a.id))
@@ -169,22 +247,25 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
     } else if (item.chat_id === chatId && item['@type'] === 'updateMessageContent' && item.new_content) {
       const content = item.new_content
       setHistory((old) => old.map((message) => message.id === item.message_id ? { ...message, content } : message))
+    } else if (item.chat_id === chatId && item['@type'] === 'updateMessageInteractionInfo') {
+      setHistory((old) => old.map((message) => message.id === item.message_id ? { ...message, interaction_info: item.interaction_info } : message))
     }
     return item['@type']
   })
   const refreshChats = useEffectEvent(() => { if (connected) void loadChats() })
   const refreshFolders = useEffectEvent(() => { if (connected) void loadFolders() })
-  const resetView = useEffectEvent(() => { if (connected) { void loadChats(); void loadHistory() } })
+  const resetView = useEffectEvent(() => { if (connected) { void loadChats(); void loadHistory(); void cloud.entry?.refresh() } })
   useEffect(() => {
     const stream = new EventSource(`/api${path}/events`)
     let timer: number | undefined
     stream.addEventListener('state', (event: MessageEvent<string>) => {
       const update = JSON.parse(event.data) as Partial<Account>
+      connectionView.current += 1
       setState((prior) => ({ ...prior, ...update }))
     })
     stream.addEventListener('telegram', (event: MessageEvent<string>) => {
       const kind = onTelegram(event.data)
-      if (['updateNewMessage', 'updateChatLastMessage', 'updateChatPosition'].includes(kind)) {
+      if (['updateNewMessage', 'updateChatLastMessage', 'updateChatPosition', 'updateChatDraftMessage'].includes(kind)) {
         window.clearTimeout(timer)
         timer = window.setTimeout(refreshChats, 200)
       }
@@ -194,60 +275,185 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
     return () => { stream.close(); window.clearTimeout(timer) }
   }, [path])
 
-  function selectChat(next: Chat) {
+  function selectChat(next: Chat, message: Message | null = null, topic: number | null = null, text = '') {
+    if (next.id === chatId && topic === topicId && !message && !text) { setMobileChat(true); return }
+    resetComposer()
     setChat(next)
     setMobileChat(true)
-    setHistory([])
+    setHistory(message ? [message] : [])
+    setHighlighted(message)
     setOlder(null)
     setSponsored([])
-    setDraft('')
-    setDraftContext(null)
-    setAttachment(null)
-    setTopicId(null)
-    setTopics(null)
+    setTopicId(topic)
+    if (next.id !== chatId) setTopics(null)
     setSearchText('')
     setGlobalResults(null)
+    if (text) void findDraft(draftEntries, draftPath(path, next.id, topic))?.seed(text)
+  }
+
+  function resetComposer() {
+    chatView.current += 1
+    setEditing(null)
+    setMarkupPreview(null)
+    chooseAttachment(null)
+    setSchedule(false)
+    setPoll(false)
+    setExtra(false)
+    setReactionPicker(null)
+    setClosePoll(null)
+    setSelection(null)
+    setBatch(null)
+    batchOperation.current = null
+  }
+
+  function changeComposer(value: { text?: string; format?: 'plain' | 'markdown' }) {
+    if (editing) setEditing({ ...editing, ...value })
+    else cloud.entry?.change(value)
+    setMarkupPreview(null)
     operation.current = null
-    uploaded.current = null
+  }
+
+  function beginReply(message: Message) {
+    if (!chat || sending) return
+    const messageTopic = message.topic_id?.forum_topic_id ?? null
+    if (chat.view_as_topics && messageTopic && messageTopic !== topicId) {
+      selectChat(chat, message, messageTopic)
+      void findDraft(draftEntries, draftPath(path, chat.id, messageTopic))?.replyTo(message.id)
+    } else {
+      setEditing(null)
+      void cloud.entry?.replyTo(message.id)
+      operation.current = null
+      setMarkupPreview(null)
+    }
   }
 
   async function send(event?: FormEvent) {
     event?.preventDefault()
-    if (sending || !chatId || (!draft.trim() && !attachment)) return
+    if (sending || !chatId || (!editing && (draftUnavailable || cloud.view.awaitingSend))
+        || (!draft.trim() && !attachment && !editing?.caption) || (schedule && !sendAt)) return
     setSending(true)
     setChatError('')
-    operation.current ??= crypto.randomUUID()
+    const activeView = chatView.current
+    const payloadKey = JSON.stringify([draft, format, replyId, media, schedule ? sendAt : null, clip ? [clipStart, clipEnd] : null])
+    if (operationPayload.current !== payloadKey) operation.current = null
+    operationPayload.current = payloadKey
+    const operationId = operation.current ??= crypto.randomUUID()
+    const mark = cloud.entry?.sendMark()
+    sendResults.current.clear()
+    let submitted = false
     try {
-      if (draftContext?.mode === 'edit') {
-        const revised = await patch<Message>(`${path}/chats/${chatId}/messages/${draftContext.message.id}`, { text: draft })
-        setHistory((old) => old.map((item) => item.id === revised.id ? revised : item))
-      } else {
-        if (attachment && !uploaded.current) {
-          const upload = crypto.randomUUID()
-          await api(`${path}/uploads/${upload}`, { method: 'PUT', body: attachment, headers: { 'X-Filename': encodeURIComponent(attachment.name) } })
-          uploaded.current = upload
-        }
-        const result = await post<{ message: Message }>(`${path}/chats/${chatId}/messages`, {
-          text: draft, operation_id: operation.current, reply_id: draftContext?.message.id, upload_id: uploaded.current, media,
-          send_at: schedule && sendAt ? Math.floor(new Date(sendAt).getTime() / 1000) : null, forum_topic: topicId,
+      if (editing) {
+        const revised = await patch<Message>(`${path}/chats/${chatId}/messages/${editing.message.id}`, {
+          text: draft, format, caption: editing.caption, caption_above: editing.message.content.show_caption_above_media ?? false,
         })
+        if (chatView.current === activeView) setHistory((old) => old.map((item) => item.id === revised.id ? revised : item))
+      } else {
+        let uploadId = uploaded.current
+        if (attachment && !uploadId) {
+          const identity = uploadIdentity.current ?? crypto.randomUUID()
+          uploadIdentity.current = identity
+          await uploadAttachment(path, identity, attachment, (value) => { if (chatView.current === activeView) setProgress(value) })
+          uploadId = identity
+          if (chatView.current === activeView) uploaded.current = identity
+        }
+        const result = await post<{ message: Message; operation: string }>(`${path}/chats/${chatId}/messages`, {
+          text: draft, format, operation_id: operationId, reply_id: replyId, upload_id: uploadId, media, preserve_draft: true,
+          send_at: schedule && sendAt ? Math.floor(new Date(sendAt).getTime() / 1000) : null, forum_topic: topicId,
+          clip_start: clip ? Number(clipStart) : 0, clip_end: clip && clipEnd ? Number(clipEnd) : null,
+        })
+        if (result.operation === 'sent') cloud.entry?.clearAfterSend(mark)
+        submitted = result.operation === 'submitted'
+        if (submitted) {
+          cloud.entry?.awaitSend(result.message.id, mark)
+          const early = sendResults.current.get(result.message.id)
+          if (early === undefined) pendingOperation.current = { message: result.message.id, id: operationId }
+          else { cloud.entry?.finishSend(result.message.id, early); submitted = false }
+        }
         if (schedule) notify('消息已安排发送')
-        else setHistory((old) => [result.message, ...old.filter((item) => item.id !== result.message.id)])
+        else if (chatView.current === activeView) setHistory((old) => [result.message, ...old.filter((item) => item.id !== result.message.id)])
       }
-      setDraft('')
-      setDraftContext(null)
-      setAttachment(null)
+      if (chatView.current !== activeView) return
+      setMarkupPreview(null)
+      setEditing(null)
+      chooseAttachment(null)
       setSchedule(false)
-      operation.current = null
-      uploaded.current = null
+      operation.current = submitted ? operationId : null
       requestAnimationFrame(() => { const list = messagesRef.current; if (list) list.scrollTop = list.scrollHeight })
-    } catch (error) { setChatError(errorText(error)) }
+    } catch (error) {
+      if (chatView.current === activeView) setChatError(errorText(error))
+      else notify(errorText(error), 'error')
+    }
     finally { setSending(false) }
   }
 
+  function chooseAttachment(file: File | null, kind: MediaType = 'document') {
+    setAttachment(file)
+    setMedia(kind)
+    setProgress(null)
+    setClip(false)
+    setClipStart('')
+    setClipEnd('')
+    uploaded.current = null
+    uploadIdentity.current = null
+    operation.current = null
+  }
+
   async function openExternal(url: string) {
-    try { setWeb(await post<WebPage>(`${path}/web`, { url })); setLink(null) }
-    catch (error) { notify(errorText(error), 'error') }
+    try {
+      const result = await post<LinkResult>(`${path}/links/resolve`, { url })
+      if (result.kind === 'external') setWeb(await post<WebPage>(`${path}/web`, { url }))
+      else if (result.kind === 'chat') { setWeb(null); selectChat(result.chat, null, null, result.draft) }
+      else if (result.kind === 'message') { setWeb(null); selectChat(result.chat, result.message, result.topic) }
+      else if (result.kind === 'profile') setProfile(result.chat)
+      else if (result.kind === 'invite') setInvite({ url, ...result })
+      else if (result.kind === 'invoice') setInvoice({ slug: result.slug })
+      else if (result.kind === 'mini' && result.bot_user_id) {
+        setWeb(await post<WebPage>(`${path}/mini-app`, { bot_user_id: result.bot_user_id, short_name: result.short_name,
+          start_parameter: result.start_parameter, chat_id: chatId ?? 0 }))
+      } else notify('当前客户端暂未提供此链接类型的操作。', 'error')
+      setLink(null)
+    } catch (error) { notify(errorText(error), 'error') }
+  }
+  async function beginEdit(message: Message) {
+    const activeView = chatView.current
+    const caption = canEditCaption(message.content)
+    try {
+      const value = caption ? message.content.caption : message.content.text
+      const rich = Boolean(value?.entities?.length)
+      const result = rich ? await api<{ text: string }>(`${path}/chats/${message.chat_id}/messages/${message.id}/markdown`)
+        : { text: value?.text ?? '' }
+      if (chatView.current !== activeView) return
+      setEditing({ message, text: result.text, format: rich ? 'markdown' : 'plain', caption })
+      chooseAttachment(null)
+      setSchedule(false)
+      setMarkupPreview(null)
+      operation.current = null
+    } catch (error) { notify(errorText(error), 'error') }
+  }
+  function toggleMessage(id: number) {
+    setSelection((old) => {
+      const next = new Set(old)
+      if (next.has(id)) next.delete(id)
+      else if (next.size < 100) next.add(id)
+      return next
+    })
+    batchOperation.current = null
+  }
+  async function submitBatch(target?: number, revoke = false) {
+    if (!selection?.size || !chatId || !batch || sending) return
+    setSending(true)
+    batchOperation.current ??= crypto.randomUUID()
+    try {
+      const result = await post<{ deleted?: number[]; submitted?: number; requested?: number }>(`${path}/chats/${chatId}/message-selection`, {
+        action: batch, message_ids: [...selection], operation_id: batchOperation.current, target_chat_id: target, revoke,
+      })
+      if (result.deleted) setHistory((old) => old.filter((message) => !result.deleted!.includes(message.id)))
+      if (result.submitted !== undefined) notify(`已提交 ${result.submitted} / ${result.requested} 条消息`)
+      setSelection(null)
+      setBatch(null)
+      batchOperation.current = null
+    } catch (error) { notify(errorText(error), 'error') }
+    finally { setSending(false) }
   }
   async function searchAll(event: FormEvent) {
     event.preventDefault()
@@ -271,13 +477,10 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
       setBotLogin(result.login ? { ...result.login, message, row, column } : null)
     } catch (error) { notify(errorText(error), 'error') }
   }
-  async function mutate(message: Message, kind: 'reaction' | 'delete' | 'forward', argument?: number | boolean) {
+  async function mutate(message: Message, kind: 'delete' | 'forward', argument?: number | boolean) {
     const url = `${path}/chats/${message.chat_id}/messages/${message.id}`
     try {
-      if (kind === 'reaction') {
-        await post(`${url}/reaction`, { emoji: '👍', remove: message.interaction_info?.reactions?.reactions?.some((item) => item.type.emoji === '👍' && item.is_chosen) ?? false })
-        await loadHistory()
-      } else if (kind === 'delete') {
+      if (kind === 'delete') {
         await api(`${url}?revoke=${argument === true}`, { method: 'DELETE' })
         setHistory((old) => old.filter((item) => item.id !== message.id))
         setDeleteTarget(null)
@@ -287,6 +490,19 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
         notify('已转发消息')
       }
     } catch (error) { notify(errorText(error), 'error') }
+  }
+  async function interact(message: Message, action: 'reaction' | 'vote' | 'stop-poll' | 'checklist-task', payload: object = {}) {
+    const view = chatView.current
+    try {
+      await post(`${path}/chats/${message.chat_id}/messages/${message.id}/${action}`, payload)
+      if (chatView.current === view) void loadHistory()
+      return true
+    } catch (error) { notify(errorText(error), 'error'); return false }
+  }
+  async function react(message: Message, emoji: string) {
+    const current = history.find((item) => item.id === message.id) ?? message
+    const remove = current.interaction_info?.reactions?.reactions?.some((item) => item.type.emoji === emoji && item.is_chosen) ?? false
+    return interact(current, 'reaction', { emoji, remove })
   }
   const flooded = (state.flood_until ?? 0) > Date.now() / 1000
   return <>
@@ -315,7 +531,9 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
             {item.unread_count ? <em>{item.unread_count}</em> : null}</button>)}
           {!globalResults && !chats.length ? <p className="list-caption muted">{archived ? '暂无归档对话' : '暂无匹配的对话'}</p> : null}
           {!globalResults && !query && chats.length >= limit && limit < 100 ? <button className="button secondary compact list-more" onClick={() => setLimit((old) => old + 25)}>加载更多对话</button> : null}</div>
-          <div className="chat-list-foot"><button className="button secondary compact" onClick={() => setAction('account')}><Settings2 size={15} />Telegram 工具</button><ExitValue route={state.egress} /></div>
+          <div className="chat-list-foot"><button className="button secondary compact" onClick={() => setAction('account')}><Settings2 size={15} />Telegram 工具</button>
+            <button className="icon-button" aria-label="我的故事" title="我的故事" onClick={() => setStoryLibrary({ label: account.name })}><ImagePlus size={17} /></button>
+            <ExitValue route={state.egress} /></div>
         </> : <div className="chat-list-foot"><ExitValue route={state.egress} /></div>}
       </aside>
       <div className="chat-main">
@@ -328,9 +546,17 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
                 void post<{ topics: { info: { forum_topic_id: number; name: string } }[] }>(`${path}/actions/forums`, { chat_id: chatId, values: { query: '' } })
                   .then((result) => setTopics(result.topics ?? [])).catch((error: unknown) => notify(errorText(error), 'error'))
               }}>话题</button> : null}
+              {chat.type['@type'] !== 'chatTypeSecretChat' ? <button className="icon-button" aria-label="查看对话故事" title="查看对话故事"
+                onClick={() => setStoryLibrary({ label: chat.title, id: chat.id })}><ImagePlus size={17} /></button> : null}
               <button className="icon-button" aria-label="搜索当前对话" title="搜索当前对话" onClick={() => { setHistorySearch((value) => !value); setSearchText('') }}><Search size={18} /></button>
+              <button className="icon-button" aria-label="批量选择消息" aria-pressed={selection !== null}
+                onClick={() => { setSelection(selection ? null : new Set()); batchOperation.current = null }}><ListChecks size={19} /></button>
               <button className="icon-button" aria-label="对话工具" title="对话工具" onClick={() => setAction('chat')}><Ellipsis size={21} /></button></div></div>
-          {topics ? <div className="chat-search"><select aria-label="切换话题" value={topicId ?? ''} onChange={(event) => setTopicId(Number(event.target.value) || null)}>
+          {topics ? <div className="chat-search"><select aria-label="切换话题" value={topicId ?? ''} onChange={(event) => {
+            const next = Number(event.target.value) || null
+            if (next === topicId) return
+            resetComposer(); setTopicId(next); setHistory([]); setHighlighted(null); setOlder(null)
+          }}>
             <option value="">全部话题</option>{topics.map(({ info }) => <option key={info.forum_topic_id} value={info.forum_topic_id}>{info.name}</option>)}</select></div> : null}
           {historySearch ? <div className="chat-search"><label className="search-field"><Search size={15} /><input autoFocus aria-label="关键词" placeholder="输入关键词" value={searchText}
             onChange={(event) => setSearchText(event.target.value)} /></label></div> : null}
@@ -338,42 +564,93 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
             {older ? <button className="button secondary compact history-more" disabled={loadingHistory} onClick={() => void loadHistory(older)}>加载较早消息</button> : null}
             {!history.length ? <Empty title={loadingHistory ? '正在加载消息…' : '没有消息'} /> : null}
             {history.slice().reverse().map((message) => <MessageBubble key={message.id} path={path} message={message}
+              selected={selection?.has(message.id)} highlighted={highlighted?.id === message.id}
+              onSelect={() => toggleMessage(message.id)} onInfo={() => setMessageInfo(message)}
               onLink={setLink} onInvoice={setInvoice} onBot={(row, column) => void botButton(message, row, column)}
-              onReply={() => setDraftContext({ mode: 'reply', message })}
-              onEdit={() => { setDraftContext({ mode: 'edit', message }); setDraft(contentText(message.content)); operation.current = null }}
-              onReact={() => void mutate(message, 'reaction')} onForward={() => setForward(message)} onDelete={() => setDeleteTarget(message)}
-              onVote={(options) => { void post(`${path}/chats/${message.chat_id}/messages/${message.id}/vote`, { option_ids: options })
-                .then(() => loadHistory()).catch((error: unknown) => notify(errorText(error), 'error')) }} />)}
-            {sponsored.map((item) => <div className="sponsored" key={item.message_id}><strong>赞助消息</strong> {item.sponsor?.name}
-              <MessageContent path={path} content={item.content} onLink={setLink} /></div>)}
+              onReply={() => beginReply(message)}
+              onEdit={() => void beginEdit(message)}
+              onReact={(emoji) => void react(message, emoji)} onReactionPicker={() => setReactionPicker(message)}
+              onForward={() => setForward(message)} onDelete={() => setDeleteTarget(message)}
+              onVote={(options) => { void interact(message, 'vote', { option_ids: options }) }} onStopPoll={() => setClosePoll(message)}
+              onChecklist={(task, done) => { void interact(message, 'checklist-task', { task_id: task, done }) }} />)}
+            {sponsored.map((item) => <SponsoredCard key={item.message_id} path={path} chatId={chat.id} item={item} onLink={setLink} />)}
           </div></div>
           <div className="compose">
             <Err message={chatError} />{flooded ? <p className="state-note">Telegram 要求等待至 {dateLabel(state.flood_until ?? 0)}。</p> : null}
-            {draftContext ? <div className="draft-anchor"><span>{draftContext.mode === 'reply' ? '回复' : '编辑'} · {contentText(draftContext.message.content).slice(0, 75)}</span>
-              <button className="icon-button" aria-label="取消回复或编辑" onClick={() => { if (draftContext.mode === 'edit') setDraft(''); setDraftContext(null) }}><X size={16} /></button></div> : null}
+            {selection ? <div className="draft-anchor"><span>已选 {selection.size} 条</span>
+              <button className="button secondary compact" disabled={!selection.size} onClick={() => setBatch('forward')}>转发所选</button>
+              <button className="button secondary compact" disabled={!selection.size} onClick={() => setBatch('delete')}>删除所选</button>
+              <button className="icon-button" aria-label="退出消息选择" onClick={() => setSelection(null)}><X size={16} /></button></div> : null}
+            {editing || replyId ? <div className="draft-anchor"><span>{editing
+              ? `${editing.caption ? '编辑媒体说明' : '编辑'} · ${contentText(editing.message.content).slice(0, 75)}`
+              : `回复 · ${reply ? contentText(reply.content).slice(0, 75) : `消息 ${replyId}`}`}</span>
+              <button className="icon-button" aria-label="取消回复或编辑" disabled={sending} onClick={() => {
+                if (editing) setEditing(null)
+                else cloud.entry?.change({ reply_id: null })
+                operation.current = null; setMarkupPreview(null)
+              }}><X size={16} /></button></div> : null}
+            {cloud.view.loaded && cloud.view.awaitingSend ? <p className="draft-status" role="status">等待 Telegram 确认发送</p> : null}
+            {cloud.view.status === 'conflict' ? <div className="draft-anchor draft-warning"><span role="status">云草稿已在另一处修改</span>
+              <button className="button secondary compact" onClick={() => { cloud.entry?.resolve(false); setMarkupPreview(null); operation.current = null }}>使用云端</button>
+              <button className="button secondary compact" onClick={() => cloud.entry?.resolve(true)}>保留本页</button></div>
+              : cloud.view.status === 'failed' ? <div className="draft-anchor draft-warning">
+                <span role="status">{cloud.view.loaded ? '云草稿保存失败' : '云草稿读取失败'} · {cloud.view.error}</span>
+                <button className="button secondary compact" onClick={() => {
+                  if (cloud.view.loaded) void cloud.entry?.flush()
+                  else void cloud.entry?.refresh()
+                }}>重试</button></div>
+              : cloud.view.unsupported ? <div className="draft-anchor draft-warning"><span role="status">当前云草稿包含网页无法编辑的内容</span>
+                <button className="button secondary compact" onClick={() => cloud.entry?.discardUnsupported()}>清除云草稿</button></div>
+              : !editing && (cloud.view.status !== 'ready' || draft || replyId) ? <p className="draft-status" role="status">{
+                cloud.view.status === 'loading' ? '正在读取云草稿…' : cloud.view.status === 'saving' ? '正在保存云草稿…' : '云草稿已保存'
+              }</p> : null}
             {attachment ? <div className="draft-anchor"><span><Paperclip size={15} />{attachment.name}</span>
-              <select aria-label="附件发送类型" value={media} onChange={(event) => setMedia(event.target.value as MediaType)}>
+              {progress !== null ? <progress className="upload-progress" aria-label="文件上传进度" value={progress} max="100" /> : null}
+              <select aria-label="附件发送类型" value={media} disabled={sending} onChange={(event) => { setMedia(event.target.value as MediaType); setClip(false); operation.current = null }}>
                 <option value="document">文件</option><option value="photo">图片</option><option value="video">视频</option><option value="audio">音频</option><option value="voice">语音消息</option>
-              </select><button className="icon-button" aria-label="移除附件" onClick={() => { setAttachment(null); uploaded.current = null; operation.current = null }}><X size={16} /></button></div> : null}
+              </select>
+              {media === 'photo' && /^image\/(?:jpeg|png|webp)$/.test(attachment.type) ? <button className="button secondary compact"
+                disabled={sending} onClick={() => setCrop(true)}>裁剪</button> : null}
+              {media === 'audio' || media === 'video' || media === 'voice' ? <button className="button secondary compact"
+                disabled={sending} onClick={() => { setClip(!clip); operation.current = null }}>截取</button> : null}
+              <button className="icon-button" aria-label="移除附件" disabled={sending} onClick={() => chooseAttachment(null)}><X size={16} /></button></div> : null}
+            {clip ? <div className="draft-anchor"><label>开始（秒） <input type="number" min="0" step="0.1" value={clipStart}
+              disabled={sending} onChange={(event) => { setClipStart(event.target.value); operation.current = null }} /></label>
+              <label>结束（秒） <input type="number" min="0.1" step="0.1" value={clipEnd}
+                disabled={sending} onChange={(event) => { setClipEnd(event.target.value); operation.current = null }} /></label></div> : null}
             {schedule ? <label className="schedule-line">定时发送 <input type="datetime-local" aria-label="定时发送时间" value={sendAt} onChange={(event) => setSendAt(event.target.value)} />
               <button className="icon-button" aria-label="取消定时发送" onClick={() => setSchedule(false)}><X size={15} /></button></label> : null}
+            {format === 'markdown' ? <div className="draft-anchor">
+              <span>Markdown · **粗体**　__斜体__　||剧透||</span>
+              <button className="button secondary compact" type="button" disabled={!draft.trim()} onClick={() => {
+                void post<FormattedText>(`${path}/formatted-text`, { text: draft, format })
+                  .then(setMarkupPreview).catch((error: unknown) => setChatError(errorText(error)))
+              }}>预览</button>
+            </div> : null}
+            {markupPreview ? <div className="message-text markup-preview"><RichText value={markupPreview} onLink={setLink} path={path} /></div> : null}
             <form className="compose-form" onSubmit={(event) => void send(event)}>
-              <input ref={fileInput} className="sr-only" type="file" tabIndex={-1} onChange={(event) => {
+              <input ref={fileInput} className="sr-only" type="file" tabIndex={-1} disabled={sending || Boolean(editing) || draftUnavailable} onChange={(event) => {
                 const file = event.target.files?.[0]
                 if (file) {
-                  setAttachment(file)
-                  setMedia(file.type.startsWith('image/') ? 'photo' : file.type.startsWith('video/') ? 'video' : 'document')
-                  uploaded.current = null
-                  operation.current = null
+                  chooseAttachment(file, file.type.startsWith('image/') ? 'photo' : file.type.startsWith('video/') ? 'video'
+                    : file.type.startsWith('audio/') ? 'audio' : 'document')
                 }
                 event.target.value = ''
               }} />
-              <button className="icon-button" title="添加附件" aria-label="添加附件" type="button" onClick={() => fileInput.current?.click()} disabled={sending || draftContext?.mode === 'edit'}><Paperclip size={19} /></button>
-              <button className="icon-button" title="创建投票" aria-label="创建投票" type="button" onClick={() => setPoll(true)}><ChartNoAxesColumn size={17} /></button>
-              <textarea aria-label="消息" rows={1} placeholder="输入消息…" value={draft} onChange={(event) => { setDraft(event.target.value); operation.current = null }}
+              <button className="icon-button" title="添加附件" aria-label="添加附件" type="button" onClick={() => fileInput.current?.click()} disabled={sending || Boolean(editing) || draftUnavailable}><Paperclip size={19} /></button>
+              <VoiceButton key={`${chatId}:${topicId}`} disabled={sending || Boolean(editing) || draftUnavailable} onFile={(file) => chooseAttachment(file, 'voice')} onError={setChatError} />
+              <button className="icon-button" title="贴纸与 GIF" aria-label="贴纸与 GIF" type="button" onClick={() => setStickerPicker(true)}
+                disabled={sending || Boolean(editing) || draftUnavailable}><Smile size={18} /></button>
+              <button className="icon-button" title="创建投票" aria-label="创建投票" type="button" disabled={sending || flooded || Boolean(editing)} onClick={() => setPoll(true)}><ChartNoAxesColumn size={17} /></button>
+              <button className="icon-button" title="更多消息类型" aria-label="更多消息类型" type="button" disabled={sending || flooded || Boolean(editing)} onClick={() => setExtra(true)}><Plus size={18} /></button>
+              <textarea aria-label="消息" rows={1} maxLength={4096} placeholder="输入消息…" value={draft} disabled={sending || (!editing && draftUnavailable)}
+                onChange={(event) => changeComposer({ text: event.target.value })}
                 onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send() } }} />
-              <button className="icon-button" title="定时发送" aria-label="定时发送" type="button" onClick={() => setSchedule((value) => !value)} disabled={draftContext?.mode === 'edit'}><Clock3 size={17} /></button>
-              <button className="button primary send-button" disabled={sending || flooded || (!draft.trim() && !attachment) || (schedule && !sendAt)}><Send size={16} />{sending ? '提交中…' : draftContext?.mode === 'edit' ? '保存' : '发送'}</button>
+              <button className="icon-button" title="定时发送" aria-label="定时发送" type="button" onClick={() => setSchedule((value) => !value)} disabled={Boolean(editing) || draftUnavailable}><Clock3 size={17} /></button>
+              <button type="button" className="icon-button format-toggle" title="Markdown 格式" aria-label="Markdown 格式"
+                disabled={sending || (!editing && draftUnavailable)} aria-pressed={format === 'markdown'} onClick={() => changeComposer({ format: format === 'plain' ? 'markdown' : 'plain' })}>Aa</button>
+              <button className="button primary send-button" disabled={sending || flooded || (!editing && (draftUnavailable || cloud.view.awaitingSend))
+                || (!draft.trim() && !attachment && !editing?.caption) || (schedule && !sendAt)}><Send size={16} />{sending ? '提交中…' : editing ? '保存' : '发送'}</button>
             </form>
           </div>
         </> : <div className="chat-placeholder"><Empty title="选择一个 Telegram 对话"><p>从左侧打开私聊、群组或频道。</p></Empty>
@@ -385,13 +662,54 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
     {action ? <AccountTools path={path} scope={action} chatId={chatId ?? null} telegramId={account.telegram_id}
       onClose={() => setAction(null)} onChat={(next) => { setAction(null); setChats((old) => [next, ...old.filter((item) => item.id !== next.id)]); selectChat(next) }}
       onMini={() => { setAction(null); setMini(true) }} onStory={() => { setAction(null); setStory(true) }} onLink={setLink}
+      onPurchase={() => { setAction(null); setPurchase(true) }}
       onLogout={() => { void post<Account>(`${path}/auth`, { step: 'logout' }).then((value) => { setState(value); setAction(null) }).catch((error: unknown) => notify(errorText(error), 'error')) }} /> : null}
     {mini ? <MiniAppForm path={path} chatId={chatId ?? null} onOpen={(page) => { setMini(false); setWeb(page) }} onClose={() => setMini(false)} /> : null}
     {story ? <StoryForm path={path} onClose={() => setStory(false)} onPosted={() => { setStory(false); notify('故事已提交发布') }} /> : null}
-    {poll && chatId ? <PollForm path={`${path}/chats/${chatId}`} onClose={() => setPoll(false)} onSent={(message) => {
+    {storyLibrary ? <StoryLibrary path={path} posterId={storyLibrary.id} posterName={storyLibrary.label} onClose={() => setStoryLibrary(null)} /> : null}
+    {purchase ? <PurchaseWindow path={path} onClose={() => setPurchase(false)} onInvoice={(source) => { setPurchase(false); setInvoice(source) }} /> : null}
+    {stickerPicker && chatId ? <StickerPicker path={path} chat={chatId} topic={topicId} onClose={() => setStickerPicker(false)} onMessage={(item) => {
+      setHistory((old) => [item, ...old.filter((previous) => previous.id !== item.id)]); setStickerPicker(false)
+    }} onEmoji={(value) => {
+      changeComposer({ text: draft + value, format: 'markdown' }); setStickerPicker(false)
+    }} /> : null}
+    {messageInfo ? <MessageInfo path={path} message={messageInfo} onClose={() => setMessageInfo(null)} /> : null}
+    {crop && attachment ? <ImageCrop file={attachment} onClose={() => setCrop(false)} onApply={(file) => {
+      chooseAttachment(file, 'photo'); setCrop(false)
+    }} /> : null}
+    {profile ? <Modal title="Telegram 资料" description={profile.title} onClose={() => setProfile(null)}>
+      <Avatar name={profile.title} /><div className="modal-actions"><button className="button secondary"
+        onClick={() => { selectChat(profile); setProfile(null) }}>打开对话</button></div></Modal> : null}
+    {invite ? <Modal title="Telegram 邀请" description={invite.title} onClose={() => setInvite(null)}>
+      {invite.member_count !== undefined ? <p>{invite.member_count} 位成员</p> : null}
+      <div className="modal-actions"><button className="button primary" onClick={() => {
+        void post<{ chat?: Chat; pending?: boolean }>(`${path}/links/join`, { url: invite.url }).then((result) => {
+          setInvite(null)
+          if (result.chat) selectChat(result.chat)
+          else notify('入群申请已提交')
+        }).catch((error: unknown) => notify(errorText(error), 'error'))
+      }}>{invite.creates_join_request ? '申请加入' : '加入'}</button></div></Modal> : null}
+    {batch === 'forward' ? <Modal title="转发所选消息" onClose={() => setBatch(null)}>
+      <div className="forward-list">{chats.map((item) => <button key={item.id} className="chat-preview" disabled={sending}
+        onClick={() => void submitBatch(item.id)}><Avatar name={item.title} /><strong>{item.title}</strong><ArrowUpRight size={16} /></button>)}</div></Modal> : null}
+    {batch === 'delete' ? <Modal title={`删除 ${selection?.size ?? 0} 条消息`} onClose={() => setBatch(null)}>
+      <div className="modal-actions"><button className="button secondary" disabled={sending} onClick={() => void submitBatch()}>仅从自己删除</button>
+        <button className="button danger" disabled={sending} onClick={() => void submitBatch(undefined, true)}>为所有人删除</button></div></Modal> : null}
+    {poll && chatId ? <PollForm path={`${path}/chats/${chatId}`} topic={topicId} onClose={() => setPoll(false)} onSent={(message) => {
       setHistory((old) => [message, ...old.filter((item) => item.id !== message.id)])
       setPoll(false)
     }} /> : null}
+    {extra && chatId ? <MessageContentForm path={`${path}/chats/${chatId}`} topic={topicId} reply={replyId} onClose={() => setExtra(false)} onSent={(message) => {
+      setHistory((old) => [message, ...old.filter((item) => item.id !== message.id)])
+      setExtra(false)
+    }} /> : null}
+    {reactionPicker ? <ReactionPicker path={path} message={history.find((item) => item.id === reactionPicker.id) ?? reactionPicker}
+      onReact={(emoji) => react(reactionPicker, emoji)} onClose={() => setReactionPicker(null)} /> : null}
+    {closePoll ? <Modal title="结束投票" description={closePoll.content.poll?.question.text} onClose={() => setClosePoll(null)}>
+      <div className="modal-actions"><button className="button secondary" onClick={() => setClosePoll(null)}>取消</button>
+        <button className="button danger" onClick={() => {
+          setClosePoll(null); void interact(closePoll, 'stop-poll')
+        }}>确认结束投票</button></div></Modal> : null}
     {botLogin ? <Modal title="允许 Telegram 网站授权" description={botLogin.domain} onClose={() => setBotLogin(null)}>
       <form className="form" onSubmit={(event) => {
         event.preventDefault()
@@ -402,9 +720,9 @@ function AccountChat({ account, accounts, onSelect, notify, onAccountSettings }:
       </form></Modal> : null}
     {web ? <BrowserWindow key={web.id} page={web} path={path} onClose={() => setWeb(null)} onInvoice={(slug) => setInvoice({ slug })} onNavigate={openExternal} notify={notify} /> : null}
     {invoice ? <InvoiceWindow path={path} source={invoice} onClose={() => setInvoice(null)} onWeb={setWeb} notify={notify} /> : null}
-    {link ? <Modal title="打开外部网页" onClose={() => setLink(null)}><p className="external-url">{link}</p>
+    {link ? <Modal title="打开链接" onClose={() => setLink(null)}><p className="external-url">{link}</p>
       <div className="modal-actions"><button className="button secondary" onClick={() => setLink(null)}>取消</button>
-        <button className="button primary" onClick={() => void openExternal(link)}><ArrowUpRight size={16} />使用当前 Resin 出口打开</button></div></Modal> : null}
+        <button className="button primary" onClick={() => void openExternal(link)}><ArrowUpRight size={16} />打开链接</button></div></Modal> : null}
     {forward ? <Modal title="转发到对话" onClose={() => setForward(null)}><div className="forward-list">{chats.map((item) => <button key={item.id} className="chat-preview"
       onClick={() => void mutate(forward, 'forward', item.id)}><Avatar name={item.title} /><strong>{item.title}</strong><ArrowUpRight size={16} /></button>)}</div></Modal> : null}
     {deleteTarget ? <Modal title="删除消息" description={contentText(deleteTarget.content).slice(0, 100)} onClose={() => setDeleteTarget(null)}>

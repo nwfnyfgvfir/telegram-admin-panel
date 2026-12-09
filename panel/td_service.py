@@ -3,7 +3,6 @@ import contextlib
 import hmac
 import json
 import logging
-import mimetypes
 import os
 import re
 import shutil
@@ -13,11 +12,14 @@ import uuid
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import unquote
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from panel.config import read_internal_token, wait_internal_token
+from panel.device import validate_tdlib_device
+from panel.media import MediaEdit, prepare_media
+from panel.uploads import Uploads, file_response
 
 
 log = logging.getLogger(__name__)
@@ -29,6 +31,7 @@ INTERESTING = {
     "updateStory", "updateChatActiveStories", "updateChatFolders", "updateConnectionState",
     "updateAuthorizationState", "updateFile", "updateNewCallbackQuery", "updateQuickReplyShortcuts",
     "updateOwnedStarCount", "updateActiveNotifications",
+    "updateChatDraftMessage", "updateForumTopic", "updateMessageInteractionInfo",
 }
 
 
@@ -39,18 +42,37 @@ class TelegramError(Exception):
         self.message = message
 
 
+class DeviceParameters(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    device_model: str = Field(min_length=1, max_length=120)
+    system_version: str = Field(min_length=1, max_length=80)
+    application_version: str = Field(min_length=1, max_length=40)
+    system_language_code: str = Field(min_length=2, max_length=32)
+
+    @model_validator(mode="after")
+    def check_values(self) -> "DeviceParameters":
+        cleaned = validate_tdlib_device(self.model_dump())
+        for field, value in cleaned.items():
+            setattr(self, field, value)
+        return self
+
+
 class StartClient(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     database_key: str
     socks_token: str
+    device: DeviceParameters
 
 
 class TelegramProcess:
     def __init__(self, process: asyncio.subprocess.Process, directory: Path) -> None:
         self.process = process
         self.directory = directory
+        self.uploads = Uploads(directory / "uploads", int(os.environ.get("PANEL_UPLOAD_LIMIT_MIB", "4096")) * 1024 * 1024)
         self.auth: dict = {"@type": "authorizationStateWaitTdlibParameters"}
         self.connection = "connectionStateConnecting"
         self.user: dict | None = None
+        self.device: dict[str, str] | None = None
         self.failure: str | None = None
         self.flood_until = 0.0
         self.pending: dict[str, asyncio.Future] = {}
@@ -80,7 +102,7 @@ class TelegramProcess:
         return {
             "auth": self.auth, "connection": self.connection, "user": self.user,
             "failure": self.failure, "flood_until": self.flood_until, "cursor": self.cursor,
-            "folders": self.folders,
+            "folders": self.folders, "device": self.device,
         }
 
     async def write(self, request: dict) -> None:
@@ -127,6 +149,8 @@ class TelegramProcess:
                     continue
                 if kind == "runtimeUser":
                     self.user = obj["user"]
+                elif kind == "runtimeDevice":
+                    self.device = obj["device"]
                 elif kind == "runtimeError":
                     self.failure = obj["message"]
                     log.warning("TDLib setup failed: %s", obj.get("reason", "unknown"))
@@ -189,7 +213,7 @@ class TelegramProcess:
 
 
 def internal_access(request: Request) -> None:
-    secret = os.environ.get("PANEL_INTERNAL_TOKEN", "")
+    secret = read_internal_token()
     given = request.headers.get("authorization", "")
     if not secret or not hmac.compare_digest(given, f"Bearer {secret}"):
         raise HTTPException(401, "内部服务鉴权失败")
@@ -200,6 +224,7 @@ async def lifespan(app: FastAPI):
     os.umask(0o077)
     if os.environ.get("PANEL_WORKER_EGRESS_READY") != "1":
         raise RuntimeError("Start the Telegram runtime using the isolated deployment")
+    await wait_internal_token()
     app.state.clients = {}
     app.state.lock = asyncio.Lock()
     try:
@@ -250,7 +275,8 @@ async def start(request: Request, account_id: uuid.UUID, body: StartClient):
                 "port": int(os.environ.get("PANEL_BROKER_PORT", "1080")),
                 "username": account, "password": body.socks_token,
             },
-            "language": "zh-hans", "test_dc": os.environ.get("TG_TEST_DC") == "1",
+            "device": body.device.model_dump(),
+            "test_dc": os.environ.get("TG_TEST_DC") == "1",
         })
         workers[account] = worker
         return worker.snapshot()
@@ -297,33 +323,24 @@ async def events(request: Request, account_id: uuid.UUID, after: int = 0, wait: 
     return await get_client(request, account_id).updates(after, min(18, max(0, wait)))
 
 
-def upload_path(worker: TelegramProcess, upload_id: uuid.UUID, filename: str) -> Path:
-    clean_name = unquote(filename).replace("\\", "/").rsplit("/", 1)[-1].strip()
-    clean_name = "".join(character for character in clean_name if character.isprintable()).strip(".")[:180]
-    if not clean_name:
-        clean_name = "upload"
-    return worker.directory / "uploads" / str(upload_id) / clean_name
-
-
 @app.put("/internal/accounts/{account_id}/uploads/{upload_id}")
-async def upload(request: Request, account_id: uuid.UUID, upload_id: uuid.UUID):
+async def upload(request: Request, account_id: uuid.UUID, upload_id: uuid.UUID, offset: int | None = None, total: int | None = None):
     worker = get_client(request, account_id)
-    path = upload_path(worker, upload_id, request.headers.get("x-filename", "upload"))
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    size = 0
-    try:
-        with path.open("xb") as output:
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > int(os.environ.get("PANEL_UPLOAD_LIMIT_MIB", "4096")) * 1024 * 1024:
-                    raise HTTPException(413, "文件超出上传上限")
-                output.write(chunk)
-    except FileExistsError:
-        raise HTTPException(409, "上传编号已使用") from None
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
-    return {"path": str(path), "size": size, "filename": path.name}
+    return await worker.uploads.write(str(upload_id), request.headers.get("x-filename", "upload"), request.stream(), offset, total)
+
+
+@app.get("/internal/accounts/{account_id}/uploads/{upload_id}")
+async def status_upload(request: Request, account_id: uuid.UUID, upload_id: uuid.UUID):
+    return get_client(request, account_id).uploads.state(str(upload_id))
+
+
+class PrepareMedia(MediaEdit):
+    path: str
+
+
+@app.post("/internal/accounts/{account_id}/media")
+async def edit_media(request: Request, account_id: uuid.UUID, body: PrepareMedia):
+    return await prepare_media(get_client(request, account_id).directory, body.path, body)
 
 
 @app.get("/internal/accounts/{account_id}/files/{file_id}")
@@ -342,10 +359,4 @@ async def get_file(request: Request, account_id: uuid.UUID, file_id: int, inline
         raise HTTPException(404, "文件还未就绪")
     if path.is_relative_to(worker.directory / "tdlib"):
         raise HTTPException(404, "文件还未就绪")
-    mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-    media = mime.startswith(("image/", "audio/", "video/")) and mime not in {"image/svg+xml", "image/x-icon"}
-    return FileResponse(
-        path, filename=path.name, media_type=mime if media else "application/octet-stream",
-        content_disposition_type="inline" if inline and media else "attachment",
-        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
-    )
+    return file_response(path, inline)

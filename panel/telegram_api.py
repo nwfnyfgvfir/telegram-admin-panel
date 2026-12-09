@@ -1,10 +1,11 @@
 import asyncio
 import contextlib
 import io
+import re
 import time
 import uuid
 from dataclasses import asdict
-from typing import Literal
+from typing import Annotated, Literal
 
 import qrcode
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -13,6 +14,8 @@ from pydantic import Field
 
 from panel.actions import ACTIONS
 from panel.http import COOKIE, AccountId, Input, safe_json, sse, stream_response
+from panel.media import MediaEdit
+from panel.uploads import file_response
 
 
 router = APIRouter()
@@ -26,8 +29,29 @@ def formatted(text: str) -> dict:
     return td("formattedText", text=text, entities=[])
 
 
-def text_message(text: str) -> dict:
-    return td("inputMessageText", text=formatted(text), clear_draft=True)
+def text_message(text: str, rich: dict | None = None, *, clear_draft: bool = True) -> dict:
+    return td("inputMessageText", text=rich if rich is not None else formatted(text), clear_draft=clear_draft)
+
+
+async def format_message(pool, account: str, text: str, mode: str) -> dict:
+    if mode == "markdown" and text:
+        rich = await pool.call(account, td("parseMarkdown", text=formatted(text)))
+        for entity in rich.get("entities", []):
+            if entity["type"]["@type"] != "textEntityTypeTextUrl":
+                continue
+            emoji = re.fullmatch(r"tg://emoji\?id=([1-9][0-9]{0,18})", entity["type"]["url"])
+            if emoji and int(emoji[1]) < 2**63:
+                entity["type"] = td("textEntityTypeCustomEmoji", custom_emoji_id=emoji[1])
+        return rich
+    return formatted(text)
+
+
+async def markdown_text(pool, account: str, text: dict) -> dict:
+    entities = [
+        {**entity, "type": td("textEntityTypeTextUrl", url=f"tg://emoji?id={entity['type']['custom_emoji_id']}")}
+        if entity["type"]["@type"] == "textEntityTypeCustomEmoji" else entity for entity in text.get("entities", [])
+    ]
+    return await pool.call(account, td("getMarkdownText", text={**text, "entities": entities}))
 
 
 def topic(value: int | None) -> dict | None:
@@ -35,8 +59,10 @@ def topic(value: int | None) -> dict | None:
 
 
 class AuthStep(Input):
-    step: Literal["phone", "code", "password", "email", "email_code", "qr", "resend", "logout"]
+    step: Literal["phone", "code", "password", "email", "email_code", "qr", "resend", "recover_request", "recover", "logout"]
     value: str = Field(default="", max_length=300)
+    new_password: str = Field(default="", max_length=300)
+    hint: str = Field(default="", max_length=100)
 
 
 @router.post("/accounts/{account_id}/auth")
@@ -50,10 +76,15 @@ async def authorize(request: Request, account: AccountId, body: AuthStep):
         "email_code": lambda: td("checkAuthenticationEmailCode", code=td("emailAddressAuthenticationCode", code=body.value.strip())),
         "qr": lambda: td("requestQrCodeAuthentication", other_user_ids=[]),
         "resend": lambda: td("resendAuthenticationCode", reason=td("resendCodeReasonUserRequest")),
+        "recover_request": lambda: td("requestAuthenticationPasswordRecovery"),
+        "recover": lambda: td("recoverAuthenticationPassword", recovery_code=body.value.strip(),
+                              new_password=body.new_password, new_hint=body.hint),
         "logout": lambda: td("logOut"),
     }
-    if body.step not in {"qr", "logout", "resend"} and not body.value:
+    if body.step not in {"qr", "logout", "resend", "recover_request"} and not body.value:
         raise HTTPException(422, "请填写授权信息")
+    if body.step == "recover" and not body.new_password:
+        raise HTTPException(422, "请设置恢复后的两步验证密码")
     if body.step == "logout":
         await panel.close_page(account)
         panel.store.update_account(account, {"pinned": False})
@@ -73,7 +104,7 @@ async def qr_code(request: Request, account: AccountId):
         raise HTTPException(409, "登录二维码尚未就绪")
     output = io.BytesIO()
     qrcode.make(state["link"], box_size=5, border=4).save(output, format="PNG")
-    return Response(output.getvalue(), media_type="image/png")
+    return Response(output.getvalue(), media_type="image/png", headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/accounts/{account_id}/events")
@@ -214,10 +245,15 @@ async def read_messages(request: Request, account: AccountId, chat_id: int, body
 
 
 class PollDraft(Input):
-    question: str = Field(min_length=1, max_length=300)
+    question: str = Field(min_length=1, max_length=255)
     options: list[str] = Field(min_length=2, max_length=12)
     anonymous: bool = True
     multiple: bool = False
+    correct_option: int | None = Field(default=None, ge=0, lt=12)
+    explanation: str = Field(default="", max_length=200)
+    forum_topic: int | None = Field(default=None, gt=0, le=2**31 - 1)
+    shuffle: bool = False
+    hide_results: bool = False
     operation_id: uuid.UUID
 
 
@@ -226,30 +262,41 @@ async def post_poll(request: Request, account: AccountId, chat_id: int, body: Po
     options = [value.strip() for value in body.options]
     if not body.question.strip() or any(not value or len(value) > 100 for value in options):
         raise HTTPException(422, "请填写投票问题和有效选项")
+    quiz = body.correct_option is not None
+    if quiz and (body.correct_option >= len(options) or body.multiple or body.explanation.count("\n") > 2):
+        raise HTTPException(422, "请选择题目中的一个正确选项，解析最多三行")
+    kind = (td("inputPollTypeQuiz", correct_option_ids=[body.correct_option], explanation=formatted(body.explanation))
+            if quiz else td("inputPollTypeRegular", allow_adding_options=False))
     content = td(
-        "inputMessagePoll", question=formatted(body.question), options=[td("inputPollOption", text=formatted(value)) for value in options],
-        type=td("inputPollTypeRegular", allow_adding_options=False), is_anonymous=body.anonymous,
-        allows_multiple_answers=body.multiple,
+        "inputMessagePoll", question=formatted(body.question.strip()), options=[td("inputPollOption", text=formatted(value)) for value in options],
+        type=kind, is_anonymous=body.anonymous, allows_multiple_answers=body.multiple, allows_revoting=not quiz,
+        shuffle_options=body.shuffle, hide_results_until_closes=body.hide_results and not quiz,
     )
     return await deduplicate_message(
         request.app.state.panel, account, chat_id, str(body.operation_id),
-        td("sendMessage", chat_id=chat_id, input_message_content=content),
+        td("sendMessage", chat_id=chat_id, topic_id=topic(body.forum_topic), input_message_content=content),
     )
 
 
 class Vote(Input):
-    option_ids: list[int] = Field(max_length=12)
+    option_ids: list[Annotated[int, Field(ge=0, le=2**31 - 1)]] = Field(max_length=100)
 
 
 @router.post("/accounts/{account_id}/chats/{chat_id}/messages/{message_id}/vote")
 async def vote(request: Request, account: AccountId, chat_id: int, message_id: int, body: Vote):
     return await request.app.state.panel.pool.call(
-        account, td("setPollAnswer", chat_id=chat_id, message_id=message_id, option_ids=body.option_ids),
+        account, td("setPollAnswer", chat_id=chat_id, message_id=message_id, option_ids=sorted(set(body.option_ids))),
     )
+
+
+@router.post("/accounts/{account_id}/chats/{chat_id}/messages/{message_id}/stop-poll")
+async def stop_poll(request: Request, account: AccountId, chat_id: int, message_id: int):
+    return await request.app.state.panel.pool.call(account, td("stopPoll", chat_id=chat_id, message_id=message_id))
 
 
 class MessageDraft(Input):
     text: str = Field(default="", max_length=4096)
+    format: Literal["plain", "markdown"] = "plain"
     operation_id: uuid.UUID
     reply_id: int | None = None
     reply_quote: str | None = Field(default=None, max_length=1024)
@@ -258,27 +305,29 @@ class MessageDraft(Input):
     send_at: int | None = None
     forum_topic: int | None = None
     silent: bool = False
+    preserve_draft: bool = False
+    clip_start: float = Field(default=0, ge=0, le=86400)
+    clip_end: float | None = Field(default=None, gt=0, le=86400)
 
 
 def local_file(path: str) -> dict:
     return td("inputFileLocal", path=path)
 
 
-def message_content(body: MessageDraft, upload: dict | None) -> dict:
+def message_content(body: MessageDraft, upload: dict | None, caption: dict) -> dict:
     if not upload:
-        return text_message(body.text)
+        return text_message(body.text, caption, clear_draft=not body.preserve_draft)
     media = body.media
     file = local_file(upload["path"])
-    caption = formatted(body.text)
     if media == "document":
         return td("inputMessageDocument", document=td("inputDocument", document=file), caption=caption)
     if media == "photo":
         return td("inputMessagePhoto", photo=td("inputPhoto", photo=file), caption=caption)
     if media == "video":
-        return td("inputMessageVideo", video=td("inputVideo", video=file, supports_streaming=True), caption=caption)
+        return td("inputMessageVideo", video=td("inputVideo", video=file, duration=upload.get("duration", 0), supports_streaming=True), caption=caption)
     if media == "voice":
-        return td("inputMessageVoiceNote", voice_note=td("inputVoiceNote", voice_note=file), caption=caption)
-    return td("inputMessageAudio", audio=td("inputAudio", audio=file), caption=caption)
+        return td("inputMessageVoiceNote", voice_note=td("inputVoiceNote", voice_note=file, duration=upload.get("duration", 0)), caption=caption)
+    return td("inputMessageAudio", audio=td("inputAudio", audio=file, duration=upload.get("duration", 0)), caption=caption)
 
 
 async def deduplicate_message(panel, account: str, chat_id: int, operation: str, payload: dict) -> dict:
@@ -287,6 +336,8 @@ async def deduplicate_message(panel, account: str, chat_id: int, operation: str,
     if existing:
         if existing["kind"] == "message" and existing["reference"]:
             chat, message = (int(part) for part in existing["reference"].split(":"))
+            if chat != chat_id:
+                raise HTTPException(409, "该提交属于另一对话")
             stored = await panel.pool.call(account, td("getMessage", chat_id=chat, message_id=message))
             return {"message": safe_json(stored), "operation": existing["status"]}
         raise HTTPException(409, "同一提交已处理或结果尚未确认，请先核对消息历史")
@@ -308,6 +359,19 @@ async def send_message(request: Request, account: AccountId, chat_id: int, body:
     upload = panel.uploads.get((account, str(body.upload_id))) if body.upload_id else None
     if body.upload_id and not upload:
         raise HTTPException(404, "上传文件已过期")
+    needs_edit = bool(body.clip_start or body.clip_end is not None or (upload and body.media == "voice"))
+    if needs_edit:
+        if not upload or body.media not in {"voice", "audio", "video"}:
+            raise HTTPException(422, "请为音频或视频设置截取范围")
+        if body.clip_end is not None and body.clip_end <= body.clip_start:
+            raise HTTPException(422, "结束时间必须大于开始时间")
+        edit = MediaEdit(mode=body.media, start=body.clip_start, end=body.clip_end)
+        await panel.pool.require(account)
+        panel.pool.busy[account] = panel.pool.busy.get(account, 0) + 1
+        try:
+            upload = {**upload, **await panel.runtime.prepare(account, upload["path"], edit)}
+        finally:
+            panel.pool.busy[account] -= 1
     if body.send_at is not None and body.send_at <= time.time():
         raise HTTPException(422, "发送时间必须晚于当前时间")
     options = td("messageSendOptions", disable_notification=body.silent)
@@ -316,22 +380,34 @@ async def send_message(request: Request, account: AccountId, chat_id: int, body:
     reply = td("inputMessageReplyToMessage", message_id=body.reply_id) if body.reply_id else None
     if reply and body.reply_quote:
         reply["quote"] = td("inputTextQuote", text=formatted(body.reply_quote), position=0)
+    rich = await format_message(panel.pool, account, body.text, body.format)
     result = await deduplicate_message(
         panel, account, chat_id, str(body.operation_id),
         td("sendMessage", chat_id=chat_id, topic_id=topic(body.forum_topic), reply_to=reply, options=options,
-           input_message_content=message_content(body, upload)),
+           input_message_content=message_content(body, upload, rich)),
     )
     return result
 
 
 class EditMessage(Input):
-    text: str = Field(min_length=1, max_length=4096)
+    text: str = Field(max_length=4096)
+    format: Literal["plain", "markdown"] = "plain"
+    caption: bool = False
+    caption_above: bool = False
 
 
 @router.patch("/accounts/{account_id}/chats/{chat_id}/messages/{message_id}")
 async def edit_message(request: Request, account: AccountId, chat_id: int, message_id: int, body: EditMessage):
-    return safe_json(await request.app.state.panel.pool.call(account, td(
-        "editMessageText", chat_id=chat_id, message_id=message_id, input_message_content=text_message(body.text),
+    pool = request.app.state.panel.pool
+    rich = await format_message(pool, account, body.text, body.format)
+    if body.caption:
+        return safe_json(await pool.call(account, td(
+            "editMessageCaption", chat_id=chat_id, message_id=message_id, caption=rich, show_caption_above_media=body.caption_above,
+        )))
+    if not body.text.strip():
+        raise HTTPException(422, "请填写消息")
+    return safe_json(await pool.call(account, td(
+        "editMessageText", chat_id=chat_id, message_id=message_id, input_message_content=text_message(body.text, rich, clear_draft=False),
     )))
 
 
@@ -373,26 +449,50 @@ async def sponsored(request: Request, account: AccountId, chat_id: int):
     return safe_json(await request.app.state.panel.pool.call(account, td("getChatSponsoredMessages", chat_id=chat_id)))
 
 
-@router.put("/accounts/{account_id}/uploads/{upload_id}")
-async def upload_file(request: Request, account: AccountId, upload_id: uuid.UUID):
+class SponsoredEvent(Input):
+    action: Literal["view", "click"]
+
+
+@router.post("/accounts/{account_id}/chats/{chat_id}/sponsored/{message_id}/event")
+async def sponsored_event(request: Request, account: AccountId, chat_id: int, message_id: int, body: SponsoredEvent):
+    command = (
+        td("viewMessages", chat_id=chat_id, message_ids=[message_id], source=td("messageSourceChatHistory"), force_read=True)
+        if body.action == "view" else
+        td("clickChatSponsoredMessage", chat_id=chat_id, message_id=message_id, is_media_click=False, from_fullscreen=False)
+    )
+    return await request.app.state.panel.pool.call(account, command)
+
+
+def record_upload(panel, account: str, identity: str, result: dict) -> dict:
+    for key, data in list(panel.uploads.items()):
+        if data["created"] + 3600 < time.monotonic():
+            panel.uploads.pop(key)
+    if result["complete"]:
+        panel.uploads[(account, identity)] = {**result, "created": time.monotonic()}
+    return {"id": identity, "size": result["size"], "filename": result.get("filename"), "complete": result["complete"]}
+
+
+@router.get("/accounts/{account_id}/uploads/{upload_id}")
+async def upload_status(request: Request, account: AccountId, upload_id: uuid.UUID):
     panel = request.app.state.panel
     await panel.pool.require(account)
-    if panel.settings.mode == "demo":
-        raise HTTPException(409, "文件上传需要连接真实 Telegram 账号")
+    return record_upload(panel, account, str(upload_id), await panel.runtime.upload_state(account, str(upload_id)))
+
+
+@router.put("/accounts/{account_id}/uploads/{upload_id}")
+async def upload_file(request: Request, account: AccountId, upload_id: uuid.UUID, offset: int | None = None, total: int | None = None):
+    panel = request.app.state.panel
+    await panel.pool.require(account)
     content_length = request.headers.get("content-length")
     if content_length and int(content_length) > panel.settings.upload_limit:
         raise HTTPException(413, "文件超出上传上限")
     filename = request.headers.get("x-filename", "upload")
     panel.pool.busy[account] = panel.pool.busy.get(account, 0) + 1
     try:
-        result = await panel.runtime.upload(account, str(upload_id), filename, request.stream())
+        result = await panel.runtime.upload(account, str(upload_id), filename, request.stream(), offset, total)
     finally:
         panel.pool.busy[account] -= 1
-    for key, data in list(panel.uploads.items()):
-        if data["created"] + 3600 < time.monotonic():
-            panel.uploads.pop(key)
-    panel.uploads[(account, str(upload_id))] = {**result, "created": time.monotonic()}
-    return {"id": upload_id, "size": result["size"], "filename": result["filename"]}
+    return record_upload(panel, account, str(upload_id), result)
 
 
 @router.get("/accounts/{account_id}/files/{file_id}")
@@ -400,7 +500,10 @@ async def file(request: Request, account: AccountId, file_id: int, inline: bool 
     panel = request.app.state.panel
     await panel.pool.require(account)
     if panel.settings.mode == "demo":
-        raise HTTPException(404, "演示会话无服务端文件")
+        demo_file = panel.runtime.files.get((account, file_id))
+        if not demo_file or not demo_file.is_file():
+            raise HTTPException(404, "此演示文件不存在")
+        return file_response(demo_file, inline)
     panel.pool.busy[account] = panel.pool.busy.get(account, 0) + 1
     try:
         response = await panel.runtime.file(account, file_id, inline, request.headers.get("range"))
@@ -437,11 +540,14 @@ async def perform_action(request: Request, account: AccountId, action_id: str, b
 
 class StoryDraft(Input):
     upload_id: uuid.UUID
+    music_upload_id: uuid.UUID | None = None
+    operation_id: uuid.UUID | None = None
     caption: str = Field(default="", max_length=1024)
     kind: Literal["photo", "video"] = "photo"
     audience: Literal["everyone", "close_friends", "contacts"] = "contacts"
     target_chat_id: int | None = None
     duration: float = Field(default=0, ge=0, le=300)
+    protect: bool = False
 
 
 @router.post("/accounts/{account_id}/stories")
@@ -450,6 +556,9 @@ async def post_story(request: Request, account: AccountId, body: StoryDraft):
     upload = panel.uploads.get((account, str(body.upload_id)))
     if not upload:
         raise HTTPException(404, "故事媒体已过期")
+    music = panel.uploads.get((account, str(body.music_upload_id))) if body.music_upload_id else None
+    if body.music_upload_id and not music:
+        raise HTTPException(404, "故事配乐已过期")
     user = await panel.pool.call(account, td("getMe"))
     story_media = local_file(upload["path"])
     content = td("inputStoryContentPhoto", photo=story_media, added_sticker_file_ids=[]) if body.kind == "photo" else td(
@@ -457,11 +566,58 @@ async def post_story(request: Request, account: AccountId, body: StoryDraft):
     )
     audiences = {"everyone": "Everyone", "close_friends": "CloseFriends", "contacts": "Contacts"}
     privacy = td(f"storyPrivacySettings{audiences[body.audience]}")
-    result = await panel.pool.call(account, td(
+    command = td(
         "postStory", chat_id=body.target_chat_id or user["id"], content=content, caption=formatted(body.caption),
-        privacy_settings=privacy, active_period=86400, album_ids=[], is_posted_to_chat_page=True, protect_content=False,
-    ))
+        music=td("inputAudio", audio=local_file(music["path"])) if music else None,
+        privacy_settings=privacy, active_period=86400, album_ids=[], is_posted_to_chat_page=True, protect_content=body.protect,
+    )
+    operation = str(body.operation_id) if body.operation_id else None
+    if operation and (previous := panel.store.begin_operation(account, operation, "story")):
+        if previous["kind"] == "story" and previous["reference"]:
+            poster, identity = (int(part) for part in previous["reference"].split(":"))
+            return safe_json(await panel.pool.call(account, td("getStory", story_poster_chat_id=poster, story_id=identity, only_local=False)))
+        raise HTTPException(409, "故事已提交或结果尚未确认，请先核对故事列表")
+    try:
+        result = await panel.pool.call(account, command)
+    except HTTPException as error:
+        if operation:
+            panel.store.finish_operation(account, operation, "unknown" if error.status_code >= 500 else "rejected")
+        raise
+    if operation:
+        panel.store.finish_operation(account, operation, "submitted", f"{result['poster_chat_id']}:{result['id']}")
     return safe_json(result)
+
+
+@router.get("/accounts/{account_id}/stories")
+async def story_list(request: Request, account: AccountId, poster_id: int | None = None,
+                     list_type: Literal["active", "profile", "archive"] = "active", before: int = 0):
+    pool = request.app.state.panel.pool
+    poster = poster_id or (await pool.call(account, td("getMe")))["id"]
+    if list_type == "active":
+        result = await pool.call(account, td("getChatActiveStories", chat_id=poster))
+        return {"poster_id": poster, "items": safe_json(result.get("stories", [])), "next": 0}
+    method = "getChatPostedToChatPageStories" if list_type == "profile" else "getChatArchivedStories"
+    result = await pool.call(account, td(method, chat_id=poster, from_story_id=before, limit=25))
+    items = [{"story_id": item["id"], "date": item["date"]} for item in result.get("stories", []) if item["id"] != before]
+    more = bool(items) and len(items) < result.get("total_count", 0)
+    return {"poster_id": poster, "items": items, "next": items[-1]["story_id"] if more else 0}
+
+
+@router.get("/accounts/{account_id}/stories/{poster_id}/{story_id}")
+async def story_detail(request: Request, account: AccountId, poster_id: int, story_id: int):
+    pool = request.app.state.panel.pool
+    return safe_json(await pool.call(account, td("getStory", story_poster_chat_id=poster_id, story_id=story_id, only_local=False)))
+
+
+class EditStory(Input):
+    caption: str = Field(max_length=1024)
+
+
+@router.patch("/accounts/{account_id}/stories/{poster_id}/{story_id}")
+async def edit_story(request: Request, account: AccountId, poster_id: int, story_id: int, body: EditStory):
+    return await request.app.state.panel.pool.call(account, td(
+        "editStory", story_poster_chat_id=poster_id, story_id=story_id, caption=formatted(body.caption),
+    ))
 
 
 @router.post("/accounts/{account_id}/stories/{poster_id}/{story_id}/open")

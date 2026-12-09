@@ -12,8 +12,9 @@ from pydantic import Field
 from websockets.asyncio.client import connect as websocket_connect
 from websockets.exceptions import WebSocketException
 
+from panel.device import browser_device
 from panel.http import COOKIE, AccountId, Input, safe_json, stream_response, unexpired, valid_origin
-from panel.telegram_api import td
+from panel.telegram_api import deduplicate_message, td
 
 
 router = APIRouter()
@@ -43,7 +44,17 @@ async def require_browser(panel, account: str) -> None:
 async def launch(panel, account: str, url: str, kind: str, **metadata) -> dict:
     await require_browser(panel, account)
     checked_url(url, secure=kind != "page")
-    await panel.close_page(account)
+    mini_spec = {}
+    if kind == "mini":
+        profile = await panel.pool.call(account, td("getMe"))
+        mini_spec = {"bot_user_id": metadata.get("bot_user_id"), "telegram_user_id": profile["id"],
+                     "keyboard_launch": bool(metadata.get("keyboard_launch"))}
+    previous = panel.pages.get(account)
+    if previous:
+        await release(panel, account, previous["id"])
+    device = panel.store.account_device(account)
+    if not device:
+        raise HTTPException(404, "账号不存在")
     page_id = str(uuid.uuid4())
     async with panel.page_lock:
         present = panel.pages.get(account)
@@ -53,7 +64,8 @@ async def launch(panel, account: str, url: str, kind: str, **metadata) -> dict:
         page = {
             "id": page_id, "created": time.monotonic(), "kind": kind, "attached": False, "status": "queued",
             "spec": {"url": url, "kind": kind, "socks_token": panel.store.account_key(account, "socks"),
-                     "storage_key": panel.store.account_key(account, "browser")}, **metadata,
+                     "storage_key": panel.store.account_key(account, "browser"), **browser_device(device), **mini_spec},
+            **metadata,
         }
         panel.pages[account] = page
         panel.pool.browser_accounts.add(account)
@@ -168,7 +180,7 @@ async def bot_button(request: Request, account: AccountId, chat_id: int, message
 
 
 class MiniAppData(Input):
-    data: str = Field(max_length=4096)
+    data: str = Field(min_length=1, max_length=4096)
 
 
 @router.post("/accounts/{account_id}/web/{page_id}/data")
@@ -177,9 +189,78 @@ async def mini_data(request: Request, account: AccountId, page_id: uuid.UUID, bo
     page = panel.pages.get(account)
     if not page or page["id"] != str(page_id) or page["kind"] != "mini" or not page.get("keyboard_launch"):
         raise HTTPException(409, "此小程序入口无法发送键盘按钮数据")
+    if len(body.data.encode()) > 4096:
+        raise HTTPException(422, "键盘按钮数据超过 4096 字节")
     return await panel.pool.call(account, td(
         "sendWebAppData", bot_user_id=page["bot_user_id"], button_text=page["button_text"], data=body.data,
     ))
+
+
+async def contact_delivery(panel, account: str, chat: int, temporary_id: int, cursor: int) -> str:
+    try:
+        async with asyncio.timeout(12):
+            while True:
+                updates = await panel.runtime.events(account, cursor)
+                cursor = updates["cursor"]
+                for item in updates["items"]:
+                    event = item["data"]
+                    if event.get("old_message_id") != temporary_id or event.get("message", {}).get("chat_id") != chat:
+                        continue
+                    if event["@type"] == "updateMessageSendSucceeded":
+                        return "sent"
+                    if event["@type"] == "updateMessageSendFailed":
+                        return "cancelled"
+    except (TimeoutError, HTTPException):
+        return "cancelled"
+
+
+async def mini_app_rpc(panel, account: str, page: dict, command: dict) -> dict:
+    kind = command.get("kind")
+    bot = page.get("bot_user_id")
+    if (panel.pages.get(account) is not page or page["kind"] != "mini" or not isinstance(bot, int)
+            or kind not in {"check_write_access", "write_access", "phone", "custom"}):
+        return {"status": "cancelled", "error": "UNAVAILABLE"}
+    pool = panel.pool
+    try:
+        if kind == "check_write_access":
+            await pool.call(account, td("canBotSendMessages", bot_user_id=bot))
+            return {"status": "allowed"}
+        if kind == "write_access":
+            await pool.call(account, td("allowBotToSendMessages", bot_user_id=bot))
+            return {"status": "allowed"}
+        if kind == "phone":
+            profile = await pool.call(account, td("getMe"))
+            if not profile.get("phone_number") or panel.pages.get(account) is not page:
+                return {"status": "cancelled"}
+            chat = await pool.call(account, td("createPrivateChat", user_id=bot, force=False))
+            contact = td("contact", **{field: profile.get(field, "") for field in ("phone_number", "first_name", "last_name")}, user_id=profile["id"])
+            if panel.pages.get(account) is not page:
+                return {"status": "cancelled"}
+            state = panel.pool.active.get(account, {}).get("state") or {}
+            result = await deduplicate_message(panel, account, chat["id"], command["id"], td(
+                "sendMessage", chat_id=chat["id"], input_message_content=td("inputMessageContact", contact=contact),
+            ))
+            message = result["message"]
+            if (message.get("sending_state") or {}).get("@type") == "messageSendingStatePending":
+                return {"status": await contact_delivery(panel, account, chat["id"], message["id"], state.get("cursor", 0))}
+            return {"status": "cancelled" if message.get("sending_state") else "sent"}
+        method, params = command.get("method"), command.get("params")
+        if isinstance(params, str):
+            params = json.loads(params)
+        if not isinstance(method, str) or not 1 <= len(method) <= 128 or not isinstance(params, dict):
+            return {"error": "PARAMS_INVALID"}
+        data = json.dumps(params, separators=(",", ":"))
+        if len(data.encode()) > 8192:
+            return {"error": "PARAMS_INVALID"}
+        result = await pool.call(account, td("sendWebAppCustomRequest", bot_user_id=bot, method=method, parameters=data))
+        return {"result": json.loads(result["result"])}
+    except HTTPException as error:
+        details = error.detail if isinstance(error.detail, dict) else {}
+        if kind == "check_write_access" and (error.status_code == 404 or details.get("code") == 404):
+            return {"status": "prompt"}
+        return {"status": "cancelled", "error": str(details.get("message", "UNAVAILABLE"))[:200]}
+    except (ValueError, KeyError):
+        return {"status": "cancelled", "error": "RESPONSE_INVALID"}
 
 
 async def release(panel, account: str, page_id: str) -> None:
@@ -235,18 +316,44 @@ async def browser_socket(socket: WebSocket, account_id: uuid.UUID, page_id: uuid
             endpoint, additional_headers={"Authorization": f"Bearer {panel.settings.internal_token}"},
             proxy=None, max_size=4 * 1024 * 1024, open_timeout=8,
         ) as upstream:
+            rpc_jobs: set[asyncio.Task] = set()
+
+            async def report_mini_rpc(command: dict) -> None:
+                try:
+                    async with asyncio.timeout(18):
+                        result = await mini_app_rpc(panel, account, page, command)
+                except TimeoutError:
+                    result = {"status": "cancelled", "error": "TIMEOUT"}
+                if panel.store.session_valid(token) and panel.pages.get(account) is page:
+                    with contextlib.suppress(WebSocketException):
+                        await upstream.send(json.dumps({"type": "mini_rpc_result", "id": command["id"], **result}))
+
             async def copy_to_browser():
                 while True:
                     value = await socket.receive_text()
                     if not panel.store.session_valid(token):
                         return
-                    if len(value) <= 16384:
+                    if len(value.encode()) > 16384:
+                        continue
+                    try:
+                        command = json.loads(value)
+                    except ValueError:
+                        continue
+                    if isinstance(command, dict) and command.get("type") != "mini_rpc_result":
                         await upstream.send(value)
 
             async def copy_to_panel():
                 async for value in upstream:
                     if isinstance(value, str):
                         obj = json.loads(value)
+                        if obj.get("type") == "mini_rpc" and isinstance(obj.get("id"), str):
+                            if len(rpc_jobs) >= 8:
+                                await upstream.send(json.dumps({"type": "mini_rpc_result", "id": obj["id"], "error": "BUSY"}))
+                            else:
+                                job = asyncio.create_task(report_mini_rpc(obj))
+                                rpc_jobs.add(job)
+                                job.add_done_callback(rpc_jobs.discard)
+                            continue
                         if obj.get("type") == "payment_credentials" and page.get("payment_id"):
                             payment = panel.payments.get(page["payment_id"])
                             if payment:
@@ -262,9 +369,10 @@ async def browser_socket(socket: WebSocket, account_id: uuid.UUID, page_id: uuid
             try:
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             finally:
-                for task in tasks:
+                jobs = [*tasks, *rpc_jobs]
+                for task in jobs:
                     task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+                await asyncio.gather(*jobs, return_exceptions=True)
     except (OSError, WebSocketException, WebSocketDisconnect, TimeoutError):
         with contextlib.suppress(RuntimeError):
             await socket.send_json({"type": "error", "message": "隔离浏览器连接已断开"})
@@ -275,10 +383,57 @@ async def browser_socket(socket: WebSocket, account_id: uuid.UUID, page_id: uuid
             await socket.close()
 
 
+PurchaseKind = Literal["stars", "stars_gift", "premium_gift"]
+
+
+class Purchase(Input):
+    kind: PurchaseKind
+    recipient: int | None = Field(default=None, gt=0, lt=2**53)
+    quantity: int = Field(gt=0, lt=2**31)
+    amount: int = Field(gt=0, lt=2**53)
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    text: str = Field(default="", max_length=512)
+
+
 class Invoice(Input):
     chat_id: int | None = None
     message_id: int | None = None
     slug: str | None = Field(default=None, max_length=200)
+    purchase: Purchase | None = None
+
+
+async def purchase_options(pool, account: str, kind: PurchaseKind, recipient: int | None) -> list[dict]:
+    if kind != "stars" and (recipient is None or not 0 < recipient < 2**53):
+        raise HTTPException(422, "请填写收礼人的 Telegram 用户 ID")
+    method = {"stars": td("getStarPaymentOptions"), "stars_gift": td("getStarGiftPaymentOptions", user_id=recipient),
+              "premium_gift": td("getPremiumGiftPaymentOptions")}[kind]
+    result = await pool.call(account, method)
+    quantity = "month_count" if kind == "premium_gift" else "star_count"
+    return [{"quantity": item[quantity], "amount": item["amount"], "currency": item["currency"]}
+            for item in result.get("options", []) if item["amount"] > 0 and item["currency"] != "XTR"]
+
+
+@router.get("/accounts/{account_id}/purchase-options")
+async def available_purchases(request: Request, account: AccountId, kind: PurchaseKind, recipient: int | None = None):
+    panel = request.app.state.panel
+    options = await purchase_options(panel.pool, account, kind, recipient)
+    return {"items": options, "demo": panel.settings.mode == "demo"}
+
+
+async def purchased_invoice(pool, account: str, purchase: Purchase) -> dict:
+    available = await purchase_options(pool, account, purchase.kind, purchase.recipient)
+    expected = purchase.model_dump(include={"amount", "currency", "quantity"})
+    if expected not in available:
+        raise HTTPException(409, "Telegram 的可用价格已变化，请重新选择购买选项")
+    price = {"currency": purchase.currency, "amount": purchase.amount}
+    if purchase.kind == "premium_gift":
+        purpose = td("telegramPaymentPurposePremiumGift", **price, user_id=purchase.recipient, month_count=purchase.quantity,
+                     text=td("formattedText", text=purchase.text, entities=[]))
+    elif purchase.kind == "stars_gift":
+        purpose = td("telegramPaymentPurposeGiftedStars", **price, user_id=purchase.recipient, star_count=purchase.quantity)
+    else:
+        purpose = td("telegramPaymentPurposeStars", **price, star_count=purchase.quantity, chat_id=0)
+    return td("inputInvoiceTelegram", purpose=purpose)
 
 
 @router.post("/accounts/{account_id}/invoices")
@@ -286,7 +441,9 @@ async def invoice(request: Request, account: AccountId, body: Invoice):
     panel = request.app.state.panel
     if panel.settings.mode == "demo":
         raise HTTPException(409, "测试付款需要真实 Telegram 测试账单")
-    if body.slug:
+    if body.purchase:
+        source = await purchased_invoice(panel.pool, account, body.purchase)
+    elif body.slug:
         source = td("inputInvoiceName", name=body.slug)
     elif body.chat_id and body.message_id:
         source = td("inputInvoiceMessage", chat_id=body.chat_id, message_id=body.message_id)
@@ -406,6 +563,7 @@ async def submit_invoice(request: Request, account: AccountId, payment_id: uuid.
     finally:
         payment["credentials"] = None
     payment["verification_url"] = result.get("verification_url")
+    payment["confirmed"] = bool(result.get("success"))
     panel.store.finish_operation(account, str(body.operation_id), "sent" if result.get("success") else "verification", reference)
     return {"success": bool(result.get("success")), "verification_required": bool(payment["verification_url"])}
 
@@ -430,4 +588,6 @@ async def payment_status(request: Request, account: AccountId, payment_id: uuid.
             result = await panel.pool.call(account, td("getPaymentReceipt", chat_id=source["chat_id"], message_id=receipt))
             panel.store.reconcile_payment(account, payment["reference"])
             return {"confirmed": True, "receipt": safe_json(result)}
+    if payment.get("confirmed"):
+        return {"confirmed": True}
     return {"confirmed": False, "submitted": payment["busy"] or panel.store.pending_payment(account, payment["reference"])}

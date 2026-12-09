@@ -8,6 +8,8 @@ import httpx
 from fastapi import HTTPException
 
 from panel.config import Settings
+from panel.device import tdlib_device
+from panel.media import MediaEdit
 from panel.resin import Broker, RouteUnavailable
 from panel.store import Store
 
@@ -38,8 +40,10 @@ class RemoteRuntime:
             raise HTTPException(response.status_code, detail)
         return response.json()
 
-    async def start(self, account_id: str, database_key: str, socks_token: str) -> dict:
-        return await self.request("PUT", self.telegram(account_id), json={"database_key": database_key, "socks_token": socks_token})
+    async def start(self, account_id: str, database_key: str, socks_token: str, device: dict[str, str]) -> dict:
+        return await self.request("PUT", self.telegram(account_id), json={
+            "database_key": database_key, "socks_token": socks_token, "device": tdlib_device(device),
+        })
 
     async def stop(self, account_id: str) -> None:
         await self.request("DELETE", self.telegram(account_id))
@@ -53,11 +57,19 @@ class RemoteRuntime:
     async def events(self, account_id: str, after: int) -> dict:
         return await self.request("GET", f"{self.telegram(account_id)}/events", params={"after": after, "wait": 12})
 
-    async def upload(self, account_id: str, upload_id: str, filename: str, stream) -> dict:
+    async def upload(self, account_id: str, upload_id: str, filename: str, stream, offset: int | None = None,
+                     total: int | None = None) -> dict:
+        params = {key: value for key, value in {"offset": offset, "total": total}.items() if value is not None}
         return await self.request(
             "PUT", f"{self.telegram(account_id)}/uploads/{upload_id}", headers={"X-Filename": filename},
-            content=stream, timeout=120,
+            params=params, content=stream, timeout=120,
         )
+
+    async def upload_state(self, account_id: str, upload_id: str) -> dict:
+        return await self.request("GET", f"{self.telegram(account_id)}/uploads/{upload_id}")
+
+    async def prepare(self, account_id: str, path: str, edit: MediaEdit) -> dict:
+        return await self.request("POST", f"{self.telegram(account_id)}/media", json={"path": path, **edit.model_dump()}, timeout=130)
 
     async def file(self, account_id: str, file_id: int, inline: bool, byte_range: str | None) -> httpx.Response:
         mode = "true" if inline else "false"
@@ -137,6 +149,11 @@ class AccountPool:
                 self.active.pop(account_id, None)
                 self.fill()
                 return
+            device = self.store.account_device(account_id)
+            if device is None:
+                self.active.pop(account_id, None)
+                self.fill()
+                return
             try:
                 if self.settings.mode == "live":
                     gateway = self.store.gateway(account["gateway_id"], secrets=True)
@@ -145,7 +162,7 @@ class AccountPool:
                     route = self.broker.bind(account_id, gateway)
                     await route.probe()
                 response = await self.runtime.start(
-                    account_id, self.store.account_key(account_id, "tdlib"), self.store.account_key(account_id, "socks"),
+                    account_id, self.store.account_key(account_id, "tdlib"), self.store.account_key(account_id, "socks"), device,
                 )
                 self.active[account_id]["state"] = response
                 self.retries.pop(account_id, None)
@@ -182,6 +199,17 @@ class AccountPool:
             "reason": (egress or {}).get("reason") or (view or {}).get("failure") or self.failures.get(account_id),
             "flood_until": (view or {}).get("flood_until"),
         }
+
+    def describe_device(self, account_id: str) -> dict | None:
+        persisted = self.store.account_device(account_id)
+        if persisted is None:
+            return None
+        entry = self.active.get(account_id)
+        state = entry["state"] if entry else None
+        if device := (state or {}).get("device"):
+            source = "demo" if self.settings.mode == "demo" else "tdlib"
+            return {**persisted, **device, "source": source}
+        return {**persisted, "source": "persisted"}
 
     async def require(self, account_id: str, authorized: bool = True) -> dict:
         account = self.store.account(account_id)
@@ -230,28 +258,30 @@ class AccountPool:
         self.changed.set()
 
     async def refresh(self) -> None:
+        observed = [(account, entry, entry["state"]) for account, entry in self.active.items()]
         states = await self.runtime.states()
         for account in states.keys() - self.active.keys():
             async with self.lock(account):
                 if account not in self.active:
                     await self.runtime.stop(account)
-        for account, entry in tuple(self.active.items()):
-            if self.active.get(account) is not entry:
+        for account, entry, prior in observed:
+            if self.active.get(account) is not entry or entry["state"] is not prior:
                 continue
             if account not in states:
-                if entry["state"] is not None:
+                if prior is not None:
                     self.active.pop(account, None)
                     await self.broker.remove(account)
                     self.fill()
                 continue
             state = states[account]
-            prior = entry["state"]
             entry["state"] = state
-            if state["user"] and (not prior or prior.get("user") != state["user"]):
+            if state["user"] and entry.get("remembered_user") != state["user"]:
                 try:
                     self.store.remember_user(account, state["user"])
                 except sqlite3.IntegrityError:
                     state["failure"] = "这个 Telegram 账号已有独立的面板记录"
+                else:
+                    entry["remembered_user"] = state["user"]
             if state["auth"]["@type"] == "authorizationStateClosed" or state.get("failure"):
                 reason = state.get("failure")
                 try:
@@ -263,6 +293,7 @@ class AccountPool:
                     self.retries[account] = time.monotonic() + 30
             elif prior and prior["user"] and not state["user"]:
                 self.store.clear_user(account)
+                entry.pop("remembered_user", None)
 
     async def monitor(self) -> None:
         while True:

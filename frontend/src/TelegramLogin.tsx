@@ -10,6 +10,9 @@ export function TelegramLogin({ account, path, connecting, error, onConnect, onS
   const [value, setValue] = useState('')
   const [failure, setFailure] = useState('')
   const [busy, setBusy] = useState(false)
+  const [recovery, setRecovery] = useState(false)
+  const [newPassword, setNewPassword] = useState('')
+  const [hint, setHint] = useState('')
   const auth = account.auth?.['@type']
   const step = auth === 'authorizationStateWaitCode' ? 'code' : auth === 'authorizationStateWaitPassword' ? 'password'
     : auth === 'authorizationStateWaitEmailAddress' ? 'email' : auth === 'authorizationStateWaitEmailCode' ? 'email_code' : 'phone'
@@ -17,7 +20,13 @@ export function TelegramLogin({ account, path, connecting, error, onConnect, onS
   async function submit(action: string = step) {
     setBusy(true)
     setFailure('')
-    try { onUpdate(await post<Account>(`${path}/auth`, { step: action, value })); setValue('') }
+    try {
+      const state = await post<Account>(`${path}/auth`, { step: action, value, new_password: newPassword, hint })
+      onUpdate(state)
+      setValue('')
+      if (action === 'recover_request') setRecovery(true)
+      if (action === 'recover') { setRecovery(false); setNewPassword(''); setHint('') }
+    }
     catch (error) { setFailure(errorText(error)) }
     finally { setBusy(false) }
   }
@@ -33,13 +42,25 @@ export function TelegramLogin({ account, path, connecting, error, onConnect, onS
     {auth === 'authorizationStateWaitOtherDeviceConfirmation' ? <div className="qr-auth">
       <img key={account.auth?.link} alt="Telegram 登录二维码" src={`/api${path}/auth/qr`} />
       <p>在已登录的 Telegram 客户端中选择「设备」，扫描此二维码。</p>
-    </div> : ready ? <form className="form" onSubmit={(event) => { event.preventDefault(); void submit() }}>
+    </div> : ready && recovery && step === 'password' ? <form className="form" onSubmit={(event) => {
+      event.preventDefault()
+      void submit('recover')
+    }}>
+      <p>Telegram 已向恢复邮箱{account.auth?.recovery_email_address_pattern ? `（${account.auth.recovery_email_address_pattern}）` : ''}发送验证码。</p>
+      <label>恢复验证码<input inputMode="numeric" required value={value} onChange={(event) => setValue(event.target.value)} /></label>
+      <label>新的两步验证密码<input type="password" autoComplete="new-password" required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
+      <label>密码提示<input value={hint} onChange={(event) => setHint(event.target.value)} /></label>
+      <div className="modal-actions"><button type="button" className="button secondary" onClick={() => { setRecovery(false); setValue(''); setNewPassword(''); setHint('') }}>返回</button>
+        <button className="button primary" disabled={busy}>恢复登录</button></div>
+    </form> : ready ? <form className="form" onSubmit={(event) => { event.preventDefault(); void submit() }}>
       <label>{labels[step]}<input required value={value} type={step === 'password' ? 'password' : step === 'email' ? 'email' : 'text'}
         inputMode={step === 'phone' ? 'tel' : step.endsWith('code') ? 'numeric' : 'text'}
         onChange={(event) => setValue(event.target.value)} placeholder={step === 'phone' ? '+86' : undefined} /></label>
       {account.auth?.password_hint ? <p className="muted">密码提示 · {account.auth.password_hint}</p> : null}
       <div className="modal-actions">{step === 'phone' ? <button type="button" className="button secondary" onClick={() => void submit('qr')} disabled={busy}>扫码登录</button> : null}
         {step === 'code' ? <button type="button" className="button secondary" onClick={() => void submit('resend')} disabled={busy}>重新获取验证码</button> : null}
+        {step === 'password' && account.auth?.has_recovery_email_address ? <button type="button" className="button secondary"
+          onClick={() => void submit('recover_request')} disabled={busy}>发送恢复验证码</button> : null}
         <button className="button primary" disabled={busy}><Phone size={15} />继续</button></div>
     </form> : auth === 'authorizationStateWaitRegistration' || auth === 'authorizationStateWaitPremiumPurchase' ? (
       <p>请先在官方客户端完成账号注册或验证，再通过已登录设备扫码接入。</p>

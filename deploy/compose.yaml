@@ -1,0 +1,100 @@
+name: telegram-admin-panel
+
+x-worker: &worker
+  image: ${PANEL_IMAGE:?Set PANEL_IMAGE}
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 35s
+  cap_drop: [ALL]
+  cap_add: [NET_ADMIN, SETUID, SETGID, SETPCAP]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:mode=1777
+  depends_on: [panel]
+
+services:
+  panel:
+    image: ${PANEL_IMAGE:?Set PANEL_IMAGE}
+    command: [panel]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 35s
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, SETPCAP]
+    security_opt: [no-new-privileges:true]
+    environment:
+      PANEL_MODE: live
+      PANEL_DATA_DIR: /data/panel
+      PANEL_MASTER_KEY: ${PANEL_MASTER_KEY:-}
+      PANEL_MASTER_KEY_FILE: /data/panel/master.key
+      PANEL_ADMIN_USERNAME: ${PANEL_ADMIN_USERNAME:-admin}
+      PANEL_ADMIN_PASSWORD: ${PANEL_ADMIN_PASSWORD:?Set PANEL_ADMIN_PASSWORD}
+      PANEL_INTERNAL_TOKEN: ${PANEL_INTERNAL_TOKEN:-}
+      PANEL_INTERNAL_TOKEN_FILE: /data/auth/internal.token
+      PANEL_PUBLIC_ORIGIN: https://${PANEL_DOMAIN:?Set PANEL_DOMAIN}
+      PANEL_MAX_ONLINE: ${PANEL_MAX_ONLINE:-32}
+      PANEL_MAX_BROWSERS: ${PANEL_MAX_BROWSERS:-4}
+      PANEL_UPLOAD_LIMIT_MIB: ${PANEL_UPLOAD_LIMIT_MIB:-4096}
+      PANEL_BROKER_BIND: 172.31.149.2
+      PANEL_BROKER_HOST: 172.31.149.2
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - "${PANEL_BIND:-127.0.0.1:8000}:8000"
+    volumes:
+      - panel-data:/data/panel
+      - internal-auth:/data/auth
+    networks:
+      control:
+      workers:
+        ipv4_address: 172.31.149.2
+  telegram:
+    <<: *worker
+    command: [telegram]
+    environment:
+      TD_DATA_DIR: /data/tdlib
+      TG_API_ID: ${TG_API_ID:?Set TG_API_ID}
+      TG_API_HASH: ${TG_API_HASH:?Set TG_API_HASH}
+      TG_TEST_DC: ${TG_TEST_DC:-0}
+      PANEL_INTERNAL_TOKEN: ${PANEL_INTERNAL_TOKEN:-}
+      PANEL_INTERNAL_TOKEN_FILE: /data/auth/internal.token
+      PANEL_MAX_ONLINE: ${PANEL_MAX_ONLINE:-32}
+      PANEL_UPLOAD_LIMIT_MIB: ${PANEL_UPLOAD_LIMIT_MIB:-4096}
+    volumes:
+      - telegram-data:/data/tdlib
+      - internal-auth:/data/auth:ro
+    networks:
+      workers:
+        ipv4_address: 172.31.149.3
+  browser:
+    <<: *worker
+    command: [browser]
+    # Chromium's sandbox needs unprivileged user namespaces. The worker drops all
+    # capabilities after installing its network rules, before starting Chromium.
+    security_opt: [no-new-privileges:true, seccomp=./chromium-seccomp.json]
+    shm_size: 512m
+    environment:
+      BROWSER_DATA_DIR: /data/browser
+      PANEL_INTERNAL_TOKEN: ${PANEL_INTERNAL_TOKEN:-}
+      PANEL_INTERNAL_TOKEN_FILE: /data/auth/internal.token
+      PANEL_MAX_BROWSERS: ${PANEL_MAX_BROWSERS:-4}
+    volumes:
+      - browser-data:/data/browser
+      - internal-auth:/data/auth:ro
+    networks:
+      workers:
+        ipv4_address: 172.31.149.4
+
+networks:
+  control:
+  workers:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.149.0/28
+
+volumes:
+  panel-data:
+  internal-auth:
+  telegram-data:
+  browser-data:

@@ -1,5 +1,5 @@
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly detail?: unknown) {
     super(message)
   }
 }
@@ -16,7 +16,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     const message = typeof detail === 'string' ? detail
       : detail && typeof detail === 'object' && 'message' in detail ? String(detail.message)
         : '请求失败，请检查连接或输入。'
-    throw new ApiError(response.status, message)
+    throw new ApiError(response.status, message, detail)
   }
   return response.json() as Promise<T>
 }
@@ -40,6 +40,8 @@ export type Authorization = {
   '@type': string
   link?: string
   password_hint?: string
+  has_recovery_email_address?: boolean
+  recovery_email_address_pattern?: string
   code_info?: { email_address_pattern?: string; phone_number?: string }
 }
 export type Account = {
@@ -58,6 +60,17 @@ export type Account = {
   reason?: string | null
   flood_until?: number | null
 }
+export type AccountDetail = Account & {
+  device: {
+    device_model: string
+    system_version: string
+    application_version: string
+    system_language_code: string
+    user_agent: string
+    browser_locale: string
+    source: 'tdlib' | 'persisted' | 'demo'
+  } | null
+}
 export type Gateway = { id: string; name: string; host: string; port: number; admin_url: string; platform: string }
 export type Workspace = {
   accounts: Account[]
@@ -68,7 +81,7 @@ export type Workspace = {
 }
 export type FormattedText = {
   text: string
-  entities?: { offset: number; length: number; type: { '@type': string; url?: string } }[]
+  entities?: { offset: number; length: number; type: { '@type': string; url?: string; custom_emoji_id?: string } }[]
 }
 export type TdFile = { id: number; size: number }
 export type Photo = { sizes: { type: string; width: number; height: number; photo: TdFile }[] }
@@ -81,12 +94,19 @@ export type Content = {
   video?: { video: TdFile }
   audio?: { audio: TdFile; title?: string; file_name?: string }
   voice_note?: { voice: TdFile }
-  animation?: { animation: TdFile }
-  sticker?: { sticker: TdFile; emoji?: string }
-  poll?: { question: FormattedText; options: { text: FormattedText; is_chosen?: boolean; vote_percentage?: number }[];
-    allows_multiple_answers?: boolean; is_closed?: boolean; can_see_results?: boolean }
+  animation?: { animation: TdFile; mime_type?: string; file_name?: string }
+  sticker?: { sticker: TdFile; emoji?: string; format?: { '@type': string } }
+  poll?: { question: FormattedText; options: { id?: string; text: FormattedText; is_chosen?: boolean; vote_percentage?: number }[];
+    allows_multiple_answers?: boolean; allows_revoting?: boolean; is_closed?: boolean; can_see_results?: boolean;
+    option_order?: number[]; total_voter_count?: number; vote_restriction_reason?: object;
+    type?: { '@type': string; correct_option_ids?: number[]; explanation?: FormattedText } }
   location?: { latitude: number; longitude: number }
+  venue?: { title: string; address: string; location: { latitude: number; longitude: number } }
+  list?: { title: FormattedText; tasks: { id: number; text: FormattedText; completion_date: number }[]; can_mark_tasks_as_done: boolean }
   contact?: { first_name: string; last_name: string; phone_number: string }
+  emoji?: string
+  value?: number
+  show_caption_above_media?: boolean
   product_info?: { title: string; description?: FormattedText }
 }
 export type Message = {
@@ -97,8 +117,9 @@ export type Message = {
   can_be_saved?: boolean
   sending_state?: { '@type': string; error?: { message: string } }
   content: Content
+  topic_id?: { '@type': string; forum_topic_id?: number }
   reply_to?: { message_id?: number; quote?: { text?: FormattedText } }
-  interaction_info?: { reactions?: { reactions?: { type: { emoji?: string }; total_count: number; is_chosen: boolean }[] } }
+  interaction_info?: { reactions?: { reactions?: { type: { '@type'?: string; emoji?: string }; total_count: number; is_chosen: boolean }[] } }
   reply_markup?: { rows?: { text: string; type: { '@type': string } }[][] }
 }
 export type Chat = {
@@ -109,9 +130,12 @@ export type Chat = {
   type: { '@type': string; user_id?: number; is_channel?: boolean }
   view_as_topics?: boolean
 }
-export type SponsoredMessage = { message_id: number; content: Content; sponsor?: { name?: string }; title?: string }
+export type SponsoredMessage = { message_id: number; content: Content; sponsor?: { url?: string; info?: string }; title?: string; button_text?: string }
 export type WebPage = { id: string; account_id: string; hostname: string; kind: string; status: 'ready' | 'queued' }
-export type InvoiceSource = { chat_id?: number; message_id?: number; slug?: string }
+export type PurchaseKind = 'stars' | 'stars_gift' | 'premium_gift'
+export type PurchaseQuote = { quantity: number; amount: number; currency: string }
+export type InvoiceSource = { chat_id?: number; message_id?: number; slug?: string;
+  purchase?: PurchaseQuote & { kind: PurchaseKind; recipient?: number; text: string } }
 export type ActionField = {
   name: string
   label: string

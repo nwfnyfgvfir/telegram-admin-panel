@@ -1,10 +1,340 @@
-# 会话工作台
+# 会话工作台（Telegram Admin Panel）
 
-面向单管理员的自托管 Telegram 网页客户端。面板管理账号、分组和 Resin 绑定。每个 Telegram 工作进程使用独立且加密的 TDLib 数据库。面板内的第三方网页由各账号的隔离 Chromium 实例打开。
+面向单管理员的自托管 Telegram 多账号网页工作台。
 
-## Windows 本地演示
+- **多账号管理**：集中管理最多 1,000 个账号、分组、常驻在线、排队调度和独立持久化设备指纹。
+- **出口强隔离**：每个账号绑定固定 UUID 与 [Resin](https://github.com/Resinat/Resin/blob/master/DESIGN.md) 租约（`Platform.<UUID>`）。TDLib 和隔离 Chromium 容器默认阻断直连外网，所有流量必须经账号专属 SOCKS5 中继核对租约后放行。
+- **数据加密隔离**：每个 Telegram 账号拥有独立的加密 TDLib 数据库；第三方网页、小程序与测试支付页在按账号隔离的 Chromium 中打开并加密持久化状态。
 
-在项目目录创建 Conda 环境。已经创建同名环境时，使用 `conda env update -f environment.yml` 安装当前项目依赖。
+---
+
+## 目录
+
+- [一、服务架构一览](#一服务架构一览)
+- [二、正式部署（推荐：使用 GHCR 预构建镜像 + 外部 Nginx）](#二正式部署推荐使用-ghcr-预构建镜像--外部-nginx)
+  - [1. 部署前准备](#1-部署前准备)
+  - [2. 准备 `deploy/` 目录与 `.env`](#2-准备-deploy-目录与-env)
+  - [3. 拉取镜像并启动容器](#3-拉取镜像并启动容器)
+  - [4. 配置外部 Nginx HTTPS 反向代理](#4-配置外部-nginx-https-反向代理)
+  - [5. 首次登录、配置 Resin 与接入 Telegram 账号](#5-首次登录配置-resin-与接入-telegram-账号)
+- [三、从源码本地构建部署（可选）](#三从源码本地构建部署可选)
+- [四、`.env` 环境变量完整说明](#四env-环境变量完整说明)
+- [五、自动构建并推送镜像到 GHCR](#五自动构建并推送镜像到-ghcr)
+- [六、日常运维、备份与常见排查](#六日常运维备份与常见排查)
+- [七、本地演示模式（Windows / 免配置试用）](#七本地演示模式windows--免配置试用)
+- [八、安全设计、设备指纹与验收](#八安全设计设备指纹与验收)
+
+---
+
+## 一、服务架构一览
+
+正式部署通过 Compose 启动 3 个容器，HTTPS 入口由宿主机或外部 **Nginx** 反向代理到 `panel` 的本地监听端口（默认 `127.0.0.1:8000`）：
+
+| 组件 | 职责 | 网络位置 |
+| --- | --- | --- |
+| 外部 Nginx（自行维护） | 终止 HTTPS、转发常规 API / SSE 事件流 / 隔离浏览器 WebSocket / 大文件分片上传 | 外部入口 → `127.0.0.1:8000` |
+| `panel` 容器 | Web 面板与 API、SQLite 状态库、Web Push 推送，以及内部 SOCKS5 租约中继（`172.31.149.2:1080`） | 仅绑定 `127.0.0.1:8000` + `control` + `workers` |
+| `telegram` 容器 | 按账号独立拉起原生 TDLib 工作进程，保存加密会话库 | 仅 `workers`（`nftables` 禁直连外网） |
+| `browser` 容器 | 按账号拉起隔离 Playwright Chromium，承载第三方网页、小程序与支付页 | 仅 `workers`（`nftables` 禁直连外网） |
+
+---
+
+## 二、正式部署（推荐：使用 GHCR 预构建镜像 + 外部 Nginx）
+
+预构建镜像部署使用独立的 [`deploy/compose.yaml`](deploy/compose.yaml)（不含 `build:`，与根目录源码构建配置完全分离）。**服务器无需克隆或拷贝项目其他任何源码文件，也无需安装本机 Conda、Python 或 Node.js**，只需保留 `deploy/` 中的必要部署文件并安装 Docker Compose 与 Nginx 即可。
+
+### 1. 部署前准备
+
+1. **Linux 服务器（`linux/amd64`）**：
+   - 已安装 **Docker Engine** 与 **Docker Compose v2**（`docker compose`）。
+   - 已安装 **Nginx** 并准备好域名的 HTTPS 证书（正式模式会话 Cookie 启用 `Secure`，Web Push 与 Origin 校验也要求 HTTPS）。
+   - 内核支持非特权用户命名空间（Chromium 沙箱需要；目录内已附带 Playwright [Chromium seccomp 配置](https://github.com/microsoft/playwright/blob/v1.64.1/utils/docker/seccomp_profile.json)）。
+2. **域名**：准备一个已解析到服务器公网 IP 的域名（例如 `panel.example.com`）。
+3. **Telegram 应用凭据**：前往 [Telegram 开发者控制台](https://my.telegram.org/apps) 创建应用，记录 `App api_id`（纯数字）和 `App api_hash`（字符串）。
+4. **Resin 网关**：准备已配置好节点与 Platform 的 Resin，并获取 SOCKS5 主机/端口、管理接口地址、Platform 名称以及两个令牌（`proxy_token`、`admin_token`）。
+
+### 2. 准备 `deploy/` 目录与 `.env`
+
+只需将仓库 `deploy/` 中的以下 **3 个文件**放到服务器同一目录（项目其余源码文件均不需要；`deploy/start.sh` 已在构建时打包进镜像，运行时不挂载，直接拷贝整个 `deploy/` 目录也无影响）：
+
+- `deploy/compose.yaml`（预构建镜像编排文件）
+- `deploy/chromium-seccomp.json`（`browser` 容器唯一引用的宿主机文件）
+- `deploy/.env.example`（配置模板，复制为 `.env` 使用）
+
+进入该目录并创建 `.env`：
+
+```bash
+cd deploy
+cp .env.example .env
+chmod 600 .env
+```
+
+编辑 `deploy/.env`，填入以下必要项（`PANEL_MASTER_KEY` 和 `PANEL_INTERNAL_TOKEN` 留空即可在首次启动时自动生成并持久化）：
+
+```dotenv
+# 预构建 GHCR 镜像地址与版本标签
+PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.0
+
+# 对外访问的 HTTPS 域名（不要加 https://，也不要带路径；如使用非 443 端口写 panel.example.com:8443）
+# 必须与 Nginx 的对外访问地址一致，否则登录和 WebSocket 会因 Origin 校验被拒
+PANEL_DOMAIN=panel.example.com
+
+# 容器映射到宿主机的地址（默认仅监听本机回环，避免明文暴露到公网）
+PANEL_BIND=127.0.0.1:8000
+
+# 管理员登录凭据（密码至少 12 个字符）
+PANEL_ADMIN_USERNAME=admin
+PANEL_ADMIN_PASSWORD=请替换为至少12位的强密码
+
+# 留空即可：首次启动自动生成并持久化到 Docker 卷；如需与数据卷分离保存，也可手工填写
+PANEL_MASTER_KEY=
+PANEL_INTERNAL_TOKEN=
+
+# 从 https://my.telegram.org/apps 申请
+TG_API_ID=12345678
+TG_API_HASH=0123456789abcdef0123456789abcdef
+
+# 容量与可选参数（一般保持默认）
+PANEL_MAX_ONLINE=32
+PANEL_MAX_BROWSERS=4
+PANEL_UPLOAD_LIMIT_MIB=4096
+TG_TEST_DC=0
+```
+
+> **自动生成密钥的保存位置与安全权衡**：
+> - `PANEL_MASTER_KEY` 留空时，`panel` 容器首次启动会自动生成 32 字节密钥并写入 `panel-data` 卷中的 `/data/panel/master.key`（仅 `panel` 可访问，权限 `0600`），后续重启自动复用。
+> - `PANEL_INTERNAL_TOKEN` 留空时，`panel` 容器首次启动会自动生成随机令牌并写入独立共享卷 `internal-auth` 的 `/data/auth/internal.token`（`telegram` 与 `browser` 只读挂载，无法接触 `panel.sqlite3` 或 `master.key`）。
+> - **安全提示**：自动生成的 `master.key` 与数据库位于同一 `panel-data` 卷中，部署最省心；如果希望主密钥与数据库磁盘卷物理分离（更高安全等级），可在有项目 Conda 环境的机器上执行下方命令手动生成并填入 `.env`（环境变量优先于自动生成文件）：
+>
+> ```bash
+> conda run -n telegram-admin-panel python -c "import base64, secrets; print('PANEL_MASTER_KEY=' + base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()); print('PANEL_INTERNAL_TOKEN=' + secrets.token_urlsafe(32))"
+> ```
+
+### 3. 拉取镜像并启动容器
+
+1. 若 GHCR 镜像为私有，先在服务器登录 GHCR（使用含 `read:packages` 权限的 PAT）：
+
+```bash
+echo "<YOUR_GITHUB_PAT>" | docker login ghcr.io -u <你的GitHub用户名> --password-stdin
+```
+
+2. 在 `deploy/` 目录拉取镜像并启动：
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose ps
+```
+
+3. 确认 `panel`、`telegram`、`browser` 三个容器均为 `Up`，并在本机验证后端健康检查：
+
+```bash
+curl http://127.0.0.1:8000/api/health
+# 正常返回：{"status":"ok"}
+```
+
+### 4. 配置外部 Nginx HTTPS 反向代理
+
+创建站点配置（例如 `/etc/nginx/conf.d/telegram-admin-panel.conf`），按实际情况替换域名、证书路径与 `127.0.0.1:8000`（若修改了 `PANEL_BIND`）：
+
+```nginx
+# 同时兼容 WebSocket（隔离浏览器实时画面）与 HTTP/1.1 长连接（SSE 事件流）
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name panel.example.com;
+
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name panel.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/panel.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/panel.example.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    # 放开请求体大小限制（前端默认按 4 MiB 分片上传，Nginx 默认 1m 会报 413；上限由面板 PANEL_UPLOAD_LIMIT_MIB 控制）
+    client_max_body_size 0;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # 支持隔离浏览器 WebSocket (/api/accounts/.../web/.../stream)
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        # 关闭响应与请求缓冲，保证 SSE 事件流 (/events)、大文件流式下载与分片上传实时透传
+        proxy_buffering off;
+        proxy_request_buffering off;
+
+        # 延长长连接超时，避免 SSE 与隔离浏览器 WebSocket 空闲 60 秒后被断开
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+```
+
+检查配置并重载 Nginx：
+
+```bash
+nginx -t && systemctl reload nginx
+curl https://panel.example.com/api/health
+# 正常返回：{"status":"ok"}
+```
+
+> **Nginx 配置要点**：
+> - 务必启用 **HTTPS**（正式模式下登录 Cookie 带有 `Secure` 标记，纯 HTTP 登录无法写入 Cookie）。
+> - `PANEL_DOMAIN` 必须与浏览器实际访问的 `https://<host>` 完全一致（若 Nginx 使用非 443 端口，例如 `https://panel.example.com:8443`，则 `PANEL_DOMAIN=panel.example.com:8443`）。
+> - 切勿省略 `client_max_body_size`（否则 4 MiB 分片上传会被 Nginx 拦截报 413）、`proxy_buffering off`（否则 SSE 实时消息延迟）以及 `Upgrade`/`Connection` 头（否则隔离浏览器无法连接 WebSocket）。
+
+### 5. 首次登录、配置 Resin 与接入 Telegram 账号
+
+1. **登录管理面板**：浏览器打开 `https://<你的 PANEL_DOMAIN>`，使用 `.env` 中的 `PANEL_ADMIN_USERNAME` 与 `PANEL_ADMIN_PASSWORD` 登录。
+2. **添加 Resin 网关**：
+   - 进入左侧 **「Resin 网关」**，填写 SOCKS5 主机、端口、管理地址、Platform、代理令牌和管理令牌，点击 **「检测管理接口」** 确认连通。
+   - 若 Resin 运行在同一台宿主机上，主机地址可填 `host.docker.internal`（需确保 Resin 监听地址允许 Docker 网桥访问，而不仅是 `127.0.0.1`）。
+3. **添加账号并绑定出口**：
+   - 在 **「账号管理」** 中添加账号并绑定 Resin 网关。账号创建后即自动持久化固定 UUID 与一套独立设备指纹（可在账号详情查看）。
+4. **登录 Telegram**：
+   - 点击账号右侧 **「打开」**，等待出口租约核对后，用官方客户端扫描二维码，或按提示完成手机号验证码、邮箱和两步验证。
+   - 需要持续在线接收消息的账号可勾选 **「常驻接收消息」**。
+5. **开启闭页推送（可选）**：
+   - 在正式 HTTPS 地址下，点击右上角铃铛图标开启 **「闭页推送」** 并授予浏览器通知权限。关闭页面后仍可接收常驻账号新消息提醒，点击通知可跳转对应账号；订阅随当前 8 小时管理员会话有效。
+
+---
+
+## 三、从源码本地构建部署（可选）
+
+如果需要在 Linux 服务器本地直接从源码构建镜像，使用项目根目录的 [`compose.yaml`](compose.yaml) 与 [`.env.example`](.env.example)（不依赖 `PANEL_IMAGE`，同样通过外部 Nginx 反代 `PANEL_BIND`）：
+
+```bash
+conda env create -f environment.yml
+cp .env.example .env
+chmod 600 .env
+# 编辑根目录 .env（填写 PANEL_DOMAIN、PANEL_ADMIN_PASSWORD、TG_API_ID、TG_API_HASH）
+conda run -n telegram-admin-panel docker compose up -d --build
+conda run -n telegram-admin-panel docker compose ps
+```
+
+---
+
+## 四、`.env` 环境变量完整说明
+
+| 变量名 | 必填 | 格式与校验要求 | 说明与注意事项 |
+| --- | --- | --- | --- |
+| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.0` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
+| `PANEL_DOMAIN` | 是 | 对外 HTTPS 主机名（如 `panel.example.com` 或 `panel.example.com:8443`） | 生成 `PANEL_PUBLIC_ORIGIN=https://<PANEL_DOMAIN>` 用于 Origin 校验与 Web Push。必须与外部 Nginx 对外地址一致，**不要**加 `https://` 或路径 |
+| `PANEL_BIND` | 否 | `<IP>:<端口>`（默认 `127.0.0.1:8000`） | `panel` 容器映射到宿主机的监听地址。默认仅监听本机回环供本机 Nginx 反代；如端口冲突可改为 `127.0.0.1:8080` |
+| `PANEL_ADMIN_USERNAME` | 否 | 字符串（默认 `admin`） | 面板管理员登录用户名 |
+| `PANEL_ADMIN_PASSWORD` | 是 | 字符串，**至少 12 个字符** | 面板管理员登录密码；修改后重启 `panel` 生效 |
+| `PANEL_MASTER_KEY` | 否（留空自动生成） | **32 字节** URL-safe Base64（44 字符，仅含字母、数字、`-`、`_`、`=`） | **全局加密主密钥**。加密库内 Resin 令牌与推送订阅，并派生各账号 TDLib 数据库密钥、隔离浏览器密钥、SOCKS5 中继密码和 VAPID 密钥。留空时首次启动自动生成到 `panel-data` 卷的 `/data/panel/master.key`；**启用后不可丢失或随意更改** |
+| `PANEL_INTERNAL_TOKEN` | 否（留空自动生成） | 高强度随机字符串，**至少 32 个字符** | **容器间内部鉴权令牌**（`panel` 调用 `telegram`/`browser` 的 `Bearer` 密钥）。留空时首次启动自动生成到 `internal-auth` 卷的 `/data/auth/internal.token`（两个工作容器只读挂载）。不参与磁盘加密，**可随时轮换** |
+| `TG_API_ID` | 是 | 纯数字整数 | Telegram 开发者应用的 `api_id`，从 [my.telegram.org/apps](https://my.telegram.org/apps) 获取 |
+| `TG_API_HASH` | 是 | 非空字符串 | Telegram 开发者应用的 `api_hash`，从 [my.telegram.org/apps](https://my.telegram.org/apps) 获取 |
+| `PANEL_MAX_ONLINE` | 否 | 正整数（默认 `32`） | 同时在线的 TDLib 会话上限，超出进入排队 |
+| `PANEL_MAX_BROWSERS` | 否 | 正整数（默认 `4`） | 同时运行的隔离 Chromium 实例上限，超出排队 |
+| `PANEL_UPLOAD_LIMIT_MIB` | 否 | 正整数（默认 `4096`） | 单文件上传大小上限（MiB） |
+| `TG_TEST_DC` | 否 | `0` 或 `1`（默认 `0`） | 设为 `1` 时连接 Telegram 测试数据中心；正式使用保持 `0` |
+
+---
+
+## 五、自动构建并推送镜像到 GHCR
+
+仓库已配置 GitHub Actions 工作流 [.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)，推送任意 Git tag 时会自动构建 `linux/amd64` Docker 镜像并推送到 `ghcr.io/<owner>/<repo>`（使用内置 `GITHUB_TOKEN`，无需额外配置 Secret）。
+
+### 发布新版本镜像
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+推送后工作流会自动生成并推送以下标签：
+- 稳定语义化版本（如 `v0.1.0`）：同时推送 `v0.1.0`、`0.1.0`、`0.1` 与 `latest`；
+- 预发布版本（如 `v0.1.0-rc.1`）：推送 `v0.1.0-rc.1` 与 `0.1.0-rc.1`（不覆盖 `latest`）；
+- 也可在 GitHub 仓库的 **Actions → Publish Docker image to GHCR** 页面点击 **Run workflow** 手动触发构建（生成 `sha-<commit>` 标签）。
+
+> 如需公开拉取镜像而免登录服务器，可在 GitHub 仓库右侧 **Packages** 中进入该镜像的 **Package settings** 将可见性改为 Public。
+
+---
+
+## 六、日常运维、备份与常见排查
+
+### 更新升级
+
+- **GHCR 镜像部署（在 `deploy/` 目录执行）**：更新 `deploy/.env` 中的 `PANEL_IMAGE` 标签（或使用 `:latest`），执行：
+  ```bash
+  docker compose pull && docker compose up -d
+  ```
+- **本地构建部署（在项目根目录执行）**：
+  ```bash
+  git pull && conda run -n telegram-admin-panel docker compose up -d --build
+  ```
+
+### 备份与恢复要点
+
+完整迁移或灾难恢复需要**同时备份**：
+
+1. `.env` 文件（若手动设置了 `PANEL_MASTER_KEY`，此文件必不可少）
+2. Docker 卷 `panel-data`（`/data/panel/panel.sqlite3`，以及自动生成模式下的 `/data/panel/master.key`）
+3. Docker 卷 `telegram-data`（`/data/tdlib`：各账号加密 TDLib 会话库）
+4. Docker 卷 `browser-data`（`/data/browser`：各账号加密浏览器状态与小程序存储）
+
+（`internal-auth` 卷只存放容器间通信令牌，重建后会自动重新生成，无需备份。）
+
+备份前建议先暂停写入服务以保证 SQLite 一致性：
+
+```bash
+docker compose stop panel telegram browser
+# 在此处归档 Docker 卷与 .env
+docker compose start panel telegram browser
+```
+
+### 轮换 `PANEL_INTERNAL_TOKEN`
+
+- **手动设置模式**：修改 `.env` 中的 `PANEL_INTERNAL_TOKEN`，执行 `docker compose up -d`。
+- **自动生成模式**：停止服务并删掉 `internal-auth` 卷后重启，容器会自动生成新令牌：
+  ```bash
+  docker compose down
+  docker volume rm telegram-admin-panel_internal-auth
+  docker compose up -d
+  ```
+
+### 常见报错排查
+
+- **登录后立即跳回登录页 / 报 403「请求来源无效」**：
+  1. 检查是否通过 **HTTPS** 访问（正式模式 Cookie 带 `Secure`，HTTP 下浏览器不会保存）；
+  2. 检查 `.env` 中的 `PANEL_DOMAIN` 是否与浏览器地址栏的域名（及非 443 端口）完全一致。
+- **上传文件报 413 或隔离浏览器无法打开画面 / 实时消息不刷新**：
+  对照上方 Nginx 示例确认已配置 `client_max_body_size 0`、`proxy_buffering off`、`proxy_request_buffering off`、`proxy_read_timeout 3600s` 以及 `Upgrade`/`Connection` 头。
+- **启动报 `PANEL_MASTER_KEY must encode 32 bytes in URL-safe Base64`**：
+  手动填写的密钥格式或长度不对（例如漏了末尾 `=`、包含 `+`/`/` 或多余空格）。请留空让容器自动生成，或使用上文命令重新生成。
+- **启动报 `Set a 12+ character administrator password`**：
+  `.env` 中的 `PANEL_ADMIN_PASSWORD` 少于 12 个字符。
+- **提示「出口阻断」或无法连接 Telegram / 网页**：
+  检查 Resin 网关配置与健康节点；若 Resin 在宿主机，确认填写了 `host.docker.internal` 且 Resin 监听地址允许来自 Docker 网桥的连接。
+- **隔离浏览器无法启动**：
+  检查 Linux 宿主机是否允许容器使用非特权用户命名空间（部分 Ubuntu 24.04 默认启用 `kernel.apparmor_restrict_unprivileged_userns=1` 可能拦截 Chromium 沙箱），并查看 `docker compose logs browser`。
+
+---
+
+## 七、本地演示模式（Windows / 免配置试用）
+
+本地演示模式无需填写 `.env`、无需 Resin 网关，也不需要真实 Telegram 凭据，可在本地预览账号管理、设备指纹、对话、富文本、云草稿、文件与语音、贴纸、故事、购买报价和标签页提醒。
 
 ```powershell
 conda env create -f environment.yml
@@ -14,42 +344,23 @@ $env:PANEL_MODE = 'demo'
 conda run --no-capture-output -n telegram-admin-panel python -m uvicorn panel.main:app --host 127.0.0.1 --port 8000
 ```
 
-打开 [本地面板](http://127.0.0.1:8000)，使用演示用户名 `admin` 和密码 `demo-workspace`。演示模式使用本地会话和示例消息，适合检查账号、搜索、聊天与网关界面。实时 Telegram、上传、网页和付款需要下面的 Linux 部署。
+打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)，使用默认演示账号 `admin` 和密码 `demo-workspace` 登录。
 
-当前工作区的 Conda 可执行文件位于 `D:\soft\miniconda3\Scripts\conda.exe`。若终端的 `PATH` 中没有 Conda，可用 `& 'D:\soft\miniconda3\Scripts\conda.exe'` 替换命令开头的 `conda`。
+> 若当前终端 `PATH` 中没有 `conda`，可用 `& 'D:\soft\miniconda3\Scripts\conda.exe'` 替换上述命令开头的 `conda`（按本机实际安装路径调整）。
 
-## Linux 自托管
+---
 
-准备 Docker Engine 和 Compose、一条指向服务器的域名、已经配置好节点与 Platform 的 Resin，以及从 [Telegram 开发者控制台](https://my.telegram.org/apps) 申请的 `TG_API_ID` 和 `TG_API_HASH`。运行浏览器工作进程的 Linux 主机必须支持 Chromium 使用非特权用户命名空间。容器采用 Playwright 发布的 [Chromium seccomp 配置](https://github.com/microsoft/playwright/blob/v1.64.1/utils/docker/seccomp_profile.json)。
+## 八、安全设计、设备指纹与验收
 
-在 Linux 的项目根目录运行 `conda env create -f environment.yml`，供下列本地部署命令使用。
+### 出口、指纹与容量
 
-1. 把 `.env.example` 复制为 `.env`，填写域名、管理员密码、Telegram 应用凭据、32 字节的 Base64 主密钥及至少 32 字符的内部服务令牌。主密钥需要与数据卷一起安全备份。可用下列命令生成两个相互独立的值。
+- **Resin 租约绑定**：账号首次发起 Telegram 连接前已持久化 UUID，并以 `Platform.<UUID>` 建立 Resin 租约。TDLib 与 Chromium 外部连接只能经账号 SOCKS5 中继访问外网；中继放行前核对 Resin 管理接口租约，出口变更时先关闭旧隧道再放行新连接，租约失效时暂停该账号流量。
+- **账号级设备指纹**：每个账号首次登录前会随机生成并持久化一套设备指纹（Windows、macOS、iOS 或 Android 的匹配设备型号、系统版本、客户端版本、`zh-hans` 系统语言，以及同平台 Chromium `User-Agent` 与 `zh-CN` 语言），在后续登录、退出重登、重连和重启后保持复用。Telegram 返回 `FLOOD_WAIT` 时按服务端要求暂停写入。 [Telegram 设备字段](https://core.telegram.org/method/initConnection) · [Telegram 限流](https://core.telegram.org/api/errors)
+- **容量与隐私边界**：默认容量为 1,000 个账号、32 个并发在线会话和 4 个并发隔离浏览器，实际并发受服务器配置、活跃度和媒体体积影响。密聊加密端点位于自托管服务中；Web Push 使用从主密钥派生的稳定 VAPID 密钥且仅投递账号/对话标识与静音状态（[RFC 8291](https://www.rfc-editor.org/rfc/rfc8291.html)）；小程序设备与安全存储按面板账号、Telegram 用户、机器人与来源隔离加密保存（[Telegram Web 事件](https://core.telegram.org/api/web-events)）。
 
-   ```bash
-   conda run -n telegram-admin-panel python -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()); print(secrets.token_urlsafe(32))'
-   ```
+### 本地测试与验收
 
-2. 在项目根目录构建并启动服务。项目的容器构建及运行入口也使用同名 Conda 环境。
-
-   ```bash
-   conda run -n telegram-admin-panel docker compose up -d --build
-   conda run -n telegram-admin-panel docker compose ps
-   ```
-
-3. 通过配置的 HTTPS 域名登录，在「Resin 网关」填写 SOCKS5 主机、端口、管理地址、Platform 和各自的令牌。添加账号或批量绑定网关，打开账号后可扫码登录，也可按 Telegram 提示完成手机号验证码、邮箱或两步验证。
-
-## 出口与容量
-
-- 账号首次发起 Telegram 连接前，面板已持久化 UUID，并用 `Platform.<UUID>` 建立 Resin 租约。TDLib 和 Chromium 的外部连接只允许访问账号 SOCKS5 中继。中继在放行业务数据前核对 Resin 管理接口的租约。出口变化时先关闭该账号的旧隧道，再允许新的连接。
-- 核对结果显示最近验证的出口与时间。租约丢失或无法核对时，该账号的流量暂停。浏览器域名解析经同一 Resin 身份查询，随后使用经验证的公网地址建立连接。请使用 Resin 的 SOCKS5 正向代理和管理 API。管理员令牌只交给面板控制端。 [Resin 代理和租约文档](https://github.com/Resinat/Resin/blob/master/DESIGN.md)
-- 用于账号资料的设备型号、系统版本和应用版本来自实际工作进程。Telegram 的 `FLOOD_WAIT` 会暂停当前会话的写入操作，等待时间以服务端返回为准。 [Telegram 设备字段](https://core.telegram.org/method/initConnection) · [Telegram 限流](https://core.telegram.org/api/errors)
-- 默认配置保存最多 1,000 个账号，同时运行 32 个 Telegram 会话和 4 个浏览器。普通账号按需启动，常驻账号保持在线。两种资源用满时都会显示排队状态。实际可用并发取决于服务器规格、账号活跃度和文件大小。
-- 密聊的 Telegram 加密端点在自托管服务中。面板通过 HTTPS 读取该端点的数据。外部支付由用户确认，状态未知时可查账单。第三方提供方会决定所需的资料、权限和验证方式。
-
-## 验收
-
-具体基准版本、覆盖范围和仍需完成的场景见 [功能验收清单](FEATURES.md)。当前工作区的 `tests/` 和测试产物按项目规则保留在本地。
+完整功能基准、已验收范围及真机联调项见 [功能验收清单](FEATURES.md)。本地测试文件与产物按仓库规则保留在本地（不入库）：
 
 ```powershell
 conda run -n telegram-admin-panel python -m playwright install chromium
@@ -57,4 +368,11 @@ conda run -n telegram-admin-panel python -m unittest discover -s tests -v
 conda run -n telegram-admin-panel npm --prefix frontend run build
 ```
 
-真实联调使用两个有授权的测试账号，在 Linux 上分别核对登录、消息、文件、小程序和测试账单的 Resin 请求日志。测试应包含原出口失效、仍有旧长连接以及新连接等待租约的情形。抓包检查两个工作容器只有到中继的外部连接，再核对恢复后的会话、出口和付款结果。
+可在独立演示服务上运行以下浏览器验收脚本（默认访问 `http://127.0.0.1:8765`，可通过 `PANEL_TEST_URL` 指定地址）：
+
+- `tests/browser_account_details.py`：账号详情、持久化设备指纹、重连与退出重登复用、移动端布局
+- `tests/browser_flow.py`：登录、账号绑定、搜索、消息发送、Resin 校验与移动端布局
+- `tests/browser_features.py`：结构化消息、媒体编辑、故事等交互
+- `tests/browser_push_mini.py`：闭页推送、扫码与小程序窗口
+
+真实联调建议使用两个已授权测试账号，在 Linux 部署上分别核对登录、消息、文件、小程序与测试账单的 Resin 请求日志，并抓包确认工作容器仅向内部中继发起出站连接。

@@ -15,9 +15,15 @@ from pydantic import Field
 
 from panel.config import Settings
 from panel.demo import DemoRuntime, seed
+from panel.drafts import router as draft_router
 from panel.http import COOKIE, SESSION_TTL, AccountId, AccountPatch, Gateway, Input, Login, NewAccount, session, valid_origin
+from panel.message_extras import router as message_extras_router
+from panel.message_tools import router as message_tools_router
+from panel.notifications import router as notification_router
+from panel.push import PushRelay, router as push_router
 from panel.resin import Broker, ResinClient, RouteUnavailable
 from panel.runtime import AccountPool, RemoteRuntime
+from panel.sticker_tools import router as sticker_router
 from panel.store import LimitReached, Store
 from panel.telegram_api import router as telegram_router
 from panel.web_api import router as web_router, sockets
@@ -31,15 +37,17 @@ class Panel:
         self.remote = RemoteRuntime(settings)
         if settings.mode == "demo":
             seed(self.store, settings.data)
-            self.runtime = DemoRuntime(self.store)
+            self.runtime = DemoRuntime(self.store, settings.upload_limit)
         else:
             self.runtime = self.remote
         self.pool = AccountPool(self.store, self.broker, self.runtime, settings)
+        self.push = PushRelay(self)
         self.login_attempts: dict[str, deque] = {}
         self.pages: dict[str, dict] = {}
         self.payments: dict[str, dict] = {}
         self.uploads: dict[tuple[str, str], dict] = {}
         self.page_lock = asyncio.Lock()
+        self.draft_locks = tuple(asyncio.Lock() for _ in range(64))
         self.reaper: asyncio.Task | None = None
         self.closing = False
 
@@ -47,10 +55,12 @@ class Panel:
         if self.settings.mode == "live":
             await self.broker.start(self.settings.broker_bind, self.settings.broker_port)
         await self.pool.start()
+        self.push.start()
         self.reaper = asyncio.create_task(self.expire_pages())
 
     async def close(self) -> None:
         self.closing = True
+        await self.push.close()
         if self.reaper:
             self.reaper.cancel()
             await asyncio.gather(self.reaper, return_exceptions=True)
@@ -295,7 +305,9 @@ async def create_account(request: Request, body: NewAccount):
 @api.get("/accounts/{account_id}")
 async def get_account(request: Request, account: AccountId):
     panel = request.app.state.panel
-    return panel.account_view(panel.account(account), include_auth=True)
+    record = panel.account(account)
+    device = panel.pool.describe_device(account)
+    return {**panel.account_view(record, include_auth=True), "device": device}
 
 
 @api.patch("/accounts/{account_id}")
@@ -380,12 +392,26 @@ async def remove_account(request: Request, account: AccountId):
 
 app.include_router(api)
 app.include_router(telegram_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(draft_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(message_extras_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(message_tools_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(notification_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(push_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(sticker_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(web_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(sockets, prefix="/api")
 
 DIST = Path(os.environ.get("PANEL_FRONTEND_DIR", "frontend/dist")).resolve()
 if (DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+
+
+@app.get("/service-worker.js", include_in_schema=False)
+async def service_worker():
+    path = DIST / "service-worker.js"
+    if not path.is_file():
+        raise HTTPException(404, "推送脚本尚未构建")
+    return FileResponse(path, media_type="text/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
 
 @app.get("/{page:path}", include_in_schema=False)

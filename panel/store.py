@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import json
 import os
 import sqlite3
 import time
@@ -9,6 +10,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from panel.device import DEVICE_FIELDS, generate_device_profile
 
 
 class LimitReached(Exception):
@@ -45,10 +48,27 @@ class Store:
                     username TEXT,
                     created_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS account_devices (
+                    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                    device_model TEXT NOT NULL,
+                    system_version TEXT NOT NULL,
+                    application_version TEXT NOT NULL,
+                    system_language_code TEXT NOT NULL,
+                    user_agent TEXT NOT NULL,
+                    browser_locale TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS sessions (
                     digest TEXT PRIMARY KEY,
                     expires_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS push_subscriptions (
+                    id TEXT PRIMARY KEY,
+                    session_digest TEXT NOT NULL REFERENCES sessions(digest) ON DELETE CASCADE,
+                    generation TEXT NOT NULL,
+                    subscription BLOB NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS push_by_session ON push_subscriptions(session_digest);
                 CREATE TABLE IF NOT EXISTS operations (
                     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
                     id TEXT NOT NULL,
@@ -83,6 +103,28 @@ class Store:
     def account_key(self, account_id: str, purpose: str) -> str:
         key = hmac.digest(self.key, f"{purpose}:{account_id}".encode(), "sha256")
         return base64.urlsafe_b64encode(key).decode()
+
+    def init_demo_drafts(self) -> None:
+        with self.connection() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS demo_drafts (
+                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                chat_id INTEGER NOT NULL, topic_id INTEGER NOT NULL, draft BLOB NOT NULL,
+                PRIMARY KEY (account_id, chat_id, topic_id)
+            )""")
+
+    def demo_draft(self, account: str, chat: int, topic: int) -> dict | None:
+        with self.connection() as db:
+            row = db.execute("SELECT draft FROM demo_drafts WHERE account_id=? AND chat_id=? AND topic_id=?",
+                             (account, chat, topic)).fetchone()
+        return json.loads(self._unseal(f"demo-draft:{account}:{chat}:{topic}", row["draft"])) if row else None
+
+    def save_demo_draft(self, account: str, chat: int, topic: int, draft: dict | None) -> None:
+        with self.connection() as db:
+            if draft is None:
+                db.execute("DELETE FROM demo_drafts WHERE account_id=? AND chat_id=? AND topic_id=?", (account, chat, topic))
+            else:
+                value = self._seal(f"demo-draft:{account}:{chat}:{topic}", json.dumps(draft))
+                db.execute("INSERT OR REPLACE INTO demo_drafts VALUES (?, ?, ?, ?)", (account, chat, topic, value))
 
     def create_gateway(self, data: dict) -> dict:
         gateway_id = str(uuid.uuid4())
@@ -121,15 +163,44 @@ class Store:
 
     def create_account(self, name: str, grouping: str, gateway_id: str | None, limit: int) -> dict:
         account_id = str(uuid.uuid4())
+        now = int(time.time())
+        device = generate_device_profile()
+        columns = ", ".join(DEVICE_FIELDS)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT count(*) FROM accounts").fetchone()[0] >= limit:
                 raise LimitReached
             db.execute(
                 "INSERT INTO accounts (id, name, grouping, gateway_id, created_at) VALUES (?, ?, ?, ?, ?)",
-                (account_id, name, grouping, gateway_id, int(time.time())),
+                (account_id, name, grouping, gateway_id, now),
+            )
+            db.execute(
+                f"INSERT INTO account_devices (account_id, {columns}, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (account_id, *(device[field] for field in DEVICE_FIELDS), now),
             )
         return self.account(account_id)
+
+    def account_device(self, account_id: str) -> dict[str, str] | None:
+        columns = ", ".join(DEVICE_FIELDS)
+        with self.connection() as db:
+            row = db.execute(f"SELECT {columns} FROM account_devices WHERE account_id = ?", (account_id,)).fetchone()
+        if row is not None:
+            return dict(row)
+        device = generate_device_profile()
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(f"SELECT {columns} FROM account_devices WHERE account_id = ?", (account_id,)).fetchone()
+            if row is not None:
+                return dict(row)
+            if db.execute("SELECT 1 FROM accounts WHERE id = ?", (account_id,)).fetchone() is None:
+                return None
+            db.execute(
+                f"INSERT OR IGNORE INTO account_devices (account_id, {columns}, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (account_id, *(device[field] for field in DEVICE_FIELDS), int(time.time())),
+            )
+            row = db.execute(f"SELECT {columns} FROM account_devices WHERE account_id = ?", (account_id,)).fetchone()
+        return dict(row) if row is not None else None
 
     def account(self, account_id: str) -> dict | None:
         with self.connection() as db:
@@ -187,6 +258,49 @@ class Store:
     def drop_session(self, token: str) -> None:
         with self.connection() as db:
             db.execute("DELETE FROM sessions WHERE digest = ?", (self._digest(token),))
+
+    def save_push_subscription(self, identity: str, token: str, details: dict, previous: str | None) -> bool:
+        session = self._digest(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM sessions WHERE digest = ? AND expires_at > ?", (session, int(time.time()))).fetchone():
+                return False
+            if previous and not db.execute(
+                "SELECT 1 FROM push_subscriptions WHERE id = ? AND session_digest = ?", (previous, session),
+            ).fetchone():
+                return False
+            data = self._seal(f"push:{identity}", json.dumps(details, separators=(",", ":")))
+            db.execute(
+                "INSERT INTO push_subscriptions VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "session_digest = excluded.session_digest, generation = excluded.generation, subscription = excluded.subscription",
+                (identity, session, uuid.uuid4().hex, data),
+            )
+            if previous and previous != identity:
+                db.execute("DELETE FROM push_subscriptions WHERE id = ? AND session_digest = ?", (previous, session))
+            return True
+
+    def push_subscriptions(self) -> list[dict]:
+        with self.connection() as db:
+            rows = db.execute(
+                "SELECT p.*, s.expires_at FROM push_subscriptions p JOIN sessions s ON p.session_digest = s.digest "
+                "WHERE s.expires_at > ?", (int(time.time()),),
+            ).fetchall()
+        return [{**dict(row), "subscription": json.loads(self._unseal(f"push:{row['id']}", row["subscription"]))} for row in rows]
+
+    def push_is_current(self, identity: str, generation: str) -> bool:
+        with self.connection() as db:
+            return db.execute(
+                "SELECT 1 FROM push_subscriptions p JOIN sessions s ON p.session_digest = s.digest "
+                "WHERE p.id = ? AND p.generation = ? AND s.expires_at > ?", (identity, generation, int(time.time())),
+            ).fetchone() is not None
+
+    def expire_push(self, identity: str, generation: str) -> None:
+        with self.connection() as db:
+            db.execute("DELETE FROM push_subscriptions WHERE id = ? AND generation = ?", (identity, generation))
+
+    def drop_push(self, identity: str, token: str) -> None:
+        with self.connection() as db:
+            db.execute("DELETE FROM push_subscriptions WHERE id = ? AND session_digest = ?", (identity, self._digest(token)))
 
     def begin_operation(self, account_id: str, operation_id: str, kind: str) -> dict | None:
         with self.connection() as db:

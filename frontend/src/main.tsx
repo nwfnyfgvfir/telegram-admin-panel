@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { Activity, ArrowRight, Cable, CheckCircle2, ChevronRight, CircleAlert, Layers3, LogOut, MessageCircle, RefreshCw, X } from 'lucide-react'
 import { Accounts, AccountEditor } from './Accounts'
 import { Gateways } from './Gateways'
+import { NotificationControl } from './NotificationControl'
 import { api, errorText, post, type Account, type Notify, type Session, type Workspace } from './api'
 import { Avatar, Err } from './ui'
 import './styles.css'
@@ -49,6 +50,7 @@ function App() {
   const [editor, setEditor] = useState<Account | 'new' | null>(null)
   const [bootError, setBootError] = useState('')
   const [toast, setToast] = useState<{ message: string; kind: 'info' | 'error' } | null>(null)
+  const [notificationAccount, setNotificationAccount] = useState(() => new URLSearchParams(location.search).get('account'))
   const notify: Notify = useCallback((message, kind = 'info') => setToast({ message, kind }), [])
 
   const getSession = useCallback(async () => {
@@ -66,6 +68,15 @@ function App() {
     catch (error) { if (!signal?.aborted) notify(errorText(error), 'error') }
   }, [notify])
   const authenticated = session?.authenticated ?? false
+  useEffect(() => {
+    if (!authenticated || !data || !notificationAccount) return
+    const account = data.accounts.find((candidate) => candidate.id === notificationAccount)
+    if (account) { setFocus(account.id); setView('chats') }
+    const address = new URL(location.href)
+    address.searchParams.delete('account')
+    if (address.href !== location.href) history.replaceState(history.state, '', address.href)
+    setNotificationAccount(null)
+  }, [authenticated, data, notificationAccount])
   useEffect(() => {
     if (!authenticated) return
     const controller = new AbortController()
@@ -93,6 +104,7 @@ function App() {
   if (!session) return <div className="boot"><Layers3 size={29} />{bootError ? <><Err message={bootError} /><button className="button secondary" onClick={() => void getSession()}>重试</button></> : '连接管理面板…'}</div>
   if (!session.authenticated) return <SignIn demo={session.demo} onSignIn={setSession} />
   const nav = NAV.find((item) => item.key === view)!
+  const editingAccount = editor && editor !== 'new' ? data?.accounts.find(({ id }) => id === editor.id) ?? editor : undefined
   return <div className="workspace">
     <aside className="sidebar">
       <Brand />
@@ -106,6 +118,7 @@ function App() {
       <header className="topbar">
         <div className="breadcrumb"><span>工作台</span><ChevronRight size={14} /><strong>{nav.name}</strong></div>
         <div className="top-actions"><button className="icon-button" aria-label="刷新工作台" title="刷新工作台" onClick={() => void refresh()}><RefreshCw size={17} /></button>
+          <NotificationControl demo={session.demo} onAccount={setNotificationAccount} />
           <span className="top-divider" /><Avatar name={session.username || '管理员'} small /><span className="admin-name">{session.username}</span>
           <button className="icon-button" aria-label="退出管理面板" title="退出管理面板" onClick={() => void logOut()}><LogOut size={17} /></button></div>
       </header>
@@ -115,7 +128,7 @@ function App() {
           : <Suspense fallback={<div className="boot">加载对话…</div>}><Chats data={data} selected={focus} onSelect={setFocus} notify={notify} onAccountSettings={setEditor} /></Suspense>
           : <div className="boot">加载工作台…</div>}
       </main>
-      {data && editor ? <AccountEditor key={editor === 'new' ? 'new' : editor.id} account={editor === 'new' ? undefined : editor}
+      {data && editor ? <AccountEditor key={editor === 'new' ? 'new' : editor.id} account={editingAccount}
         gateways={data.gateways} onClose={() => setEditor(null)} onSaved={() => void refresh()} notify={notify} /> : null}
     </div>
     {toast ? <div className={`toast ${toast.kind === 'error' ? 'toast-error' : ''}`} role="status">

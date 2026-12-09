@@ -1,6 +1,6 @@
-import { useDeferredValue, useState, type FormEvent } from 'react'
+import { useDeferredValue, useEffect, useState, type FormEvent } from 'react'
 import { Activity, ArrowUpRight, Check, ChevronLeft, ChevronRight, CirclePlus, Layers3, Plus, Radio, Search, Server, Settings2 } from 'lucide-react'
-import { api, errorText, patch, post, type Account, type Egress, type Gateway, type Notify, type Workspace } from './api'
+import { api, errorText, patch, post, type Account, type AccountDetail, type Egress, type Gateway, type Notify, type Workspace } from './api'
 import { Avatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill } from './ui'
 
 const PAGE_SIZE = 8
@@ -137,6 +137,50 @@ function Metric({ icon, name, value, note, tone = '' }: { icon: React.ReactNode;
   </section>
 }
 
+const deviceSources = { tdlib: '当前 TDLib 会话', persisted: '已持久化账号指纹', demo: '演示会话（已持久化指纹）' }
+
+function AccountIdentity({ account }: { account: Account }) {
+  const [detail, setDetail] = useState<AccountDetail | null>(null)
+  const [error, setError] = useState('')
+  const { id, status, telegram_id: recordedUser } = account
+  useEffect(() => {
+    const controller = new AbortController()
+    void api<AccountDetail>(`/accounts/${id}`, { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return
+        setDetail(result)
+        setError('')
+      })
+      .catch((failure: unknown) => {
+        if (controller.signal.aborted) return
+        setDetail(null)
+        setError(errorText(failure))
+      })
+    return () => controller.abort()
+  }, [id, status, recordedUser])
+
+  const device = detail?.device
+  const telegramId = detail ? detail.telegram_id : recordedUser
+  return <section className="account-identity" aria-label="账号详情">
+    <h3>账号详情</h3>
+    <dl className="account-facts">
+      <div className="account-uuid"><dt>账号 UUID</dt><dd><code>{id}</code></dd></div>
+      <div><dt>Telegram 用户 ID</dt><dd>{telegramId ? <code>{telegramId}</code> : '待授权'}</dd></div>
+      {device ? <>
+        <div><dt>设备型号</dt><dd>{device.device_model || '未提供'}</dd></div>
+        <div><dt>系统版本</dt><dd>{device.system_version || '未提供'}</dd></div>
+        <div><dt>应用版本</dt><dd>{device.application_version}</dd></div>
+        <div><dt>系统语言</dt><dd>{device.system_language_code}</dd></div>
+        <div><dt>浏览器语言</dt><dd>{device.browser_locale}</dd></div>
+        <div className="account-wide"><dt>浏览器 User-Agent</dt><dd><code>{device.user_agent}</code></dd></div>
+      </> : null}
+    </dl>
+    <Err message={error} />
+    {device ? <p>{deviceSources[device.source]}</p> : !error ? <p role="status">{detail
+      ? '暂时无法读取账号设备指纹' : '正在读取设备指纹…'}</p> : null}
+  </section>
+}
+
 export function AccountEditor({ account, gateways, onClose, onSaved, notify }: {
   account?: Account; gateways: Gateway[]; onClose: () => void; onSaved: () => void; notify: Notify
 }) {
@@ -184,6 +228,7 @@ export function AccountEditor({ account, gateways, onClose, onSaved, notify }: {
     finally { setBusy('') }
   }
   return <Modal title={account ? '账号设置' : '添加 Telegram 账号'} description={account?.name} onClose={onClose}>
+    {account ? <AccountIdentity account={account} /> : null}
     <form className="form" onSubmit={save}>
       <label>账号名称<input autoFocus required maxLength={90} placeholder="例如 产品协作" value={form.name} onChange={(e) => field('name', e.target.value)} /></label>
       <label>分组<input maxLength={90} placeholder="可选" value={form.grouping} onChange={(e) => field('grouping', e.target.value)} /></label>
