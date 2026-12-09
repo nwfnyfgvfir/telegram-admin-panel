@@ -13,7 +13,7 @@ FROM condaforge/miniforge3:latest
 ENV PYTHONUNBUFFERED=1 PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 WORKDIR /app
 COPY --from=build /opt/conda/envs/telegram-admin-panel /opt/conda/envs/telegram-admin-panel
-RUN apt-get update && apt-get install -y --no-install-recommends nftables util-linux \
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 nftables util-linux \
     && conda run --no-capture-output -n telegram-admin-panel python -m playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 workspace && useradd -u 10001 -g 10001 -m workspace \
