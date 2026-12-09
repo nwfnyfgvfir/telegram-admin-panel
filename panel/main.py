@@ -16,7 +16,9 @@ from pydantic import Field
 from panel.config import Settings
 from panel.demo import DemoRuntime, seed
 from panel.drafts import router as draft_router
-from panel.http import COOKIE, SESSION_TTL, AccountId, AccountPatch, Gateway, Input, Login, NewAccount, session, valid_origin
+from panel.http import (
+    COOKIE, SESSION_TTL, AccountId, AccountPatch, Gateway, GatewayUpdate, Input, Login, NewAccount, session, valid_origin,
+)
 from panel.message_extras import router as message_extras_router
 from panel.message_tools import router as message_tools_router
 from panel.notifications import router as notification_router
@@ -110,12 +112,13 @@ class Panel:
 
     async def close_page(self, account: str, expected: str | None = None) -> None:
         async with self.page_lock:
-            if expected and self.pages.get(account, {}).get("id") != expected:
+            page = self.pages.get(account)
+            if expected and (not page or page["id"] != expected):
                 return
-            page = self.pages.pop(account, None)
-            self.pool.browser_accounts.discard(account)
             if page and page["status"] == "ready" and self.settings.mode == "live":
                 await self.remote.request("DELETE", self.remote.browser(account, page["id"]))
+            self.pages.pop(account, None)
+            self.pool.browser_accounts.discard(account)
             await self.start_queued_pages()
 
     def account(self, account_id: str) -> dict:
@@ -234,18 +237,28 @@ async def create_gateway(request: Request, body: Gateway):
 
 
 @api.post("/gateways/{gateway_id}/check")
-async def test_gateway(request: Request, gateway_id: str):
+async def check_gateway(request: Request, gateway_id: str):
     panel = request.app.state.panel
     gateway = panel.store.gateway(gateway_id, secrets=panel.settings.mode == "live")
     if not gateway:
         raise HTTPException(404, "代理不存在")
     if panel.settings.mode == "demo":
-        return {"connected": True, "demo": True}
+        return {"connected": False, "demo": True}
     try:
-        platform = await ResinClient(gateway, panel.broker.http).platform()
-        return {"connected": True, "platform_id": platform}
+        ip = await ResinClient(gateway).egress_ip()
+        return {"connected": True, "ip": ip}
     except RouteUnavailable as error:
         raise HTTPException(502, str(error)) from None
+
+
+@api.put("/gateways/{gateway_id}")
+async def edit_gateway(request: Request, gateway_id: str, body: GatewayUpdate):
+    panel = request.app.state.panel
+    gateway = panel.store.update_gateway(gateway_id, body.model_dump())
+    if gateway is None:
+        raise HTTPException(404, "代理不存在")
+    await asyncio.shield(panel.broker.reconfigure_gateway(gateway_id))
+    return gateway
 
 
 @api.delete("/gateways/{gateway_id}")
@@ -384,8 +397,8 @@ async def remove_account(request: Request, account: AccountId):
         await panel.close_page(account)
         await panel.pool.stop_locked(account)
         if panel.settings.mode == "live":
-            await panel.remote.request("DELETE", f"{panel.remote.telegram(account)}/storage")
             await panel.remote.request("DELETE", f"{panel.settings.browser_runtime}/internal/storage/{account}")
+            await panel.remote.request("DELETE", f"{panel.remote.telegram(account)}/storage")
         panel.store.delete_account(account)
     return {"deleted": True}
 

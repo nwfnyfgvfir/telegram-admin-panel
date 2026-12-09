@@ -129,32 +129,43 @@ class Store:
     def create_gateway(self, data: dict) -> dict:
         gateway_id = str(uuid.uuid4())
         with self.connection() as db:
+            # The existing table requires values for the two unused management fields.
             db.execute(
-                "INSERT INTO gateways VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO gateways (id, name, host, port, platform, proxy_secret, admin_url, admin_secret) "
+                "VALUES (?, ?, ?, ?, ?, ?, '', X'')",
                 (
-                    gateway_id, data["name"], data["host"], data["port"], data["admin_url"],
+                    gateway_id, data["name"], data["host"], data["port"],
                     data["platform"], self._seal(f"proxy:{gateway_id}", data["proxy_token"]),
-                    self._seal(f"admin:{gateway_id}", data["admin_token"]),
                 ),
             )
         return self.gateway(gateway_id)
 
+    def update_gateway(self, gateway_id: str, data: dict) -> dict | None:
+        proxy_token = data.get("proxy_token")
+        secret = self._seal(f"proxy:{gateway_id}", proxy_token) if proxy_token is not None else None
+        with self.connection() as db:
+            row = db.execute(
+                "UPDATE gateways SET name = ?, host = ?, port = ?, platform = ?, "
+                "proxy_secret = coalesce(?, proxy_secret) WHERE id = ? RETURNING id, name, host, port, platform",
+                (data["name"], data["host"], data["port"], data["platform"], secret, gateway_id),
+            ).fetchone()
+        return dict(row) if row else None
+
     def gateway(self, gateway_id: str, secrets: bool = False) -> dict | None:
         with self.connection() as db:
-            row = db.execute("SELECT * FROM gateways WHERE id = ?", (gateway_id,)).fetchone()
+            row = db.execute("SELECT id, name, host, port, platform, proxy_secret FROM gateways WHERE id = ?",
+                             (gateway_id,)).fetchone()
         if row is None:
             return None
         result = dict(row)
         proxy_secret = result.pop("proxy_secret")
-        admin_secret = result.pop("admin_secret")
         if secrets:
             result["proxy_token"] = self._unseal(f"proxy:{gateway_id}", proxy_secret)
-            result["admin_token"] = self._unseal(f"admin:{gateway_id}", admin_secret)
         return result
 
     def gateways(self) -> list[dict]:
         with self.connection() as db:
-            rows = db.execute("SELECT id, name, host, port, admin_url, platform FROM gateways ORDER BY name")
+            rows = db.execute("SELECT id, name, host, port, platform FROM gateways ORDER BY name")
             return [dict(row) for row in rows]
 
     def delete_gateway(self, gateway_id: str) -> bool:

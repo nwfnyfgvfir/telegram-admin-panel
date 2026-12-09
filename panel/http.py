@@ -4,7 +4,6 @@ import json
 import time
 import uuid
 from typing import Annotated
-from urllib.parse import urlsplit
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -52,10 +51,8 @@ class Gateway(Input):
     name: str = Field(min_length=1, max_length=90)
     host: str = Field(min_length=1, max_length=253)
     port: int = Field(ge=1, le=65535, default=2260)
-    admin_url: str = Field(min_length=1, max_length=2048)
     platform: str = Field(min_length=1, max_length=100, default="Default")
     proxy_token: str = Field(min_length=1, max_length=255)
-    admin_token: str = Field(min_length=1, max_length=512)
 
     @field_validator("name", "platform")
     @classmethod
@@ -82,22 +79,16 @@ class Gateway(Input):
             raise ValueError("Resin Platform 格式无效")
         return text
 
-    @field_validator("admin_url")
+    @field_validator("proxy_token")
     @classmethod
-    def management_origin(cls, text: str) -> str:
-        parsed = urlsplit(text.strip())
-        if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username
-                or parsed.password or parsed.query or parsed.fragment):
-            raise ValueError("请填写 Resin 管理接口地址")
-        _ = parsed.port
-        return text.strip().rstrip("/")
-
-    @field_validator("proxy_token", "admin_token")
-    @classmethod
-    def credential(cls, text: str) -> str:
-        if any(not character.isprintable() for character in text) or len(text.encode()) > 255:
+    def credential(cls, text: str | None) -> str | None:
+        if text is not None and (any(not character.isprintable() for character in text) or len(text.encode()) > 255):
             raise ValueError("代理凭据长度或格式无效")
         return text
+
+
+class GatewayUpdate(Gateway):
+    proxy_token: str | None = Field(default=None, min_length=1, max_length=255)
 
 
 class NewAccount(Input):

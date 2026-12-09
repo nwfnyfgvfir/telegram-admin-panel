@@ -3,7 +3,7 @@
 面向单管理员的自托管 Telegram 多账号网页工作台。
 
 - **多账号管理**：集中管理最多 1,000 个账号、分组、常驻在线、排队调度和独立持久化设备指纹。
-- **出口强隔离**：每个账号绑定固定 UUID 与 [Resin](https://github.com/Resinat/Resin/blob/master/DESIGN.md) 租约（`Platform.<UUID>`）。TDLib 和隔离 Chromium 容器默认阻断直连外网，所有流量必须经账号专属 SOCKS5 中继核对租约后放行。
+- **出口强隔离**：每个账号用固定 UUID 组成 [Resin](https://github.com/Resinat/Resin/blob/master/DESIGN.md) 的粘性代理身份（`Platform.<UUID>`）。TDLib 和隔离 Chromium 容器默认阻断直连外网，所有流量经账号专属 SOCKS5 中继传输。
 - **数据加密隔离**：每个 Telegram 账号拥有独立的加密 TDLib 数据库；第三方网页、小程序与测试支付页在按账号隔离的 Chromium 中打开并加密持久化状态。
 
 ---
@@ -33,7 +33,7 @@
 | 组件 | 职责 | 网络位置 |
 | --- | --- | --- |
 | 外部 Nginx（自行维护） | 终止 HTTPS、转发常规 API / SSE 事件流 / 隔离浏览器 WebSocket / 大文件分片上传 | 外部入口 → `127.0.0.1:8000` |
-| `panel` 容器 | Web 面板与 API、SQLite 状态库、Web Push 推送，以及内部 SOCKS5 租约中继（`172.31.149.2:1080`） | 仅绑定 `127.0.0.1:8000` + `control` + `workers` |
+| `panel` 容器 | Web 面板与 API、SQLite 状态库、Web Push 推送，以及账号专属的内部 SOCKS5 中继（`172.31.149.2:1080`） | 仅绑定 `127.0.0.1:8000` + `control` + `workers` |
 | `telegram` 容器 | 按账号独立拉起原生 TDLib 工作进程，保存加密会话库 | 仅 `workers`（`nftables` 禁直连外网） |
 | `browser` 容器 | 按账号拉起隔离 Playwright Chromium，承载第三方网页、小程序与支付页 | 仅 `workers`（`nftables` 禁直连外网） |
 
@@ -51,7 +51,7 @@
    - 内核支持非特权用户命名空间（Chromium 沙箱需要；目录内已附带 Playwright [Chromium seccomp 配置](https://github.com/microsoft/playwright/blob/v1.64.1/utils/docker/seccomp_profile.json)）。
 2. **域名**：准备一个已解析到服务器公网 IP 的域名（例如 `panel.example.com`）。
 3. **Telegram 应用凭据**：前往 [Telegram 开发者控制台](https://my.telegram.org/apps) 创建应用，记录 `App api_id`（纯数字）和 `App api_hash`（字符串）。
-4. **Resin 网关**：准备已配置好节点与 Platform 的 Resin，并获取 SOCKS5 主机/端口、管理接口地址、Platform 名称以及两个令牌（`proxy_token`、`admin_token`）。
+4. **Resin 网关**：准备已配置好节点与 Platform 的 Resin，并获取 SOCKS5 主机、端口、Platform 名称和代理令牌（`Proxy Token`）。
 
 ### 2. 准备 `deploy/` 目录与 `.env`
 
@@ -73,7 +73,7 @@ chmod 600 .env
 
 ```dotenv
 # 预构建 GHCR 镜像地址与版本标签
-PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.1
+PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.2
 
 # 对外访问的 HTTPS 域名（不要加 https://，也不要带路径；如使用非 443 端口写 panel.example.com:8443）
 # 必须与 Nginx 的对外访问地址一致，否则登录和 WebSocket 会因 Origin 校验被拒
@@ -205,7 +205,8 @@ curl https://panel.example.com/api/health
 
 1. **登录管理面板**：浏览器打开 `https://<你的 PANEL_DOMAIN>`，使用 `.env` 中的 `PANEL_ADMIN_USERNAME` 与 `PANEL_ADMIN_PASSWORD` 登录。
 2. **添加 Resin 网关**：
-   - 进入左侧 **「Resin 网关」**，填写 SOCKS5 主机、端口、管理地址、Platform、代理令牌和管理令牌，点击 **「检测管理接口」** 确认连通。
+   - 进入左侧 **「Resin 网关」**，填写 SOCKS5 主机、端口、Platform 和代理令牌。点击 **「检测代理」**，面板会经过代理发出 HTTPS 请求并显示出口 IP。
+   - 点击网关卡片上的 **「编辑」** 可更新配置。编辑时令牌留空会继续使用已保存的值。代理连接参数变更后，绑定账号的旧代理连接会关闭，并在下次连接时使用新配置。
    - 若 Resin 运行在同一台宿主机上，主机地址可填 `host.docker.internal`（需确保 Resin 监听地址允许 Docker 网桥访问，而不仅是 `127.0.0.1`）。
 3. **添加账号并绑定出口**：
    - 在 **「账号管理」** 中添加账号并绑定 Resin 网关。账号创建后即自动持久化固定 UUID 与一套独立设备指纹（可在账号详情查看）。
@@ -236,7 +237,7 @@ conda run -n telegram-admin-panel docker compose ps
 
 | 变量名 | 必填 | 格式与校验要求 | 说明与注意事项 |
 | --- | --- | --- | --- |
-| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.1` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
+| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.2` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
 | `PANEL_DOMAIN` | 是 | 对外 HTTPS 主机名（如 `panel.example.com` 或 `panel.example.com:8443`） | 生成 `PANEL_PUBLIC_ORIGIN=https://<PANEL_DOMAIN>` 用于 Origin 校验与 Web Push。必须与外部 Nginx 对外地址一致，**不要**加 `https://` 或路径 |
 | `PANEL_BIND` | 否 | `<IP>:<端口>`（默认 `127.0.0.1:8000`） | `panel` 容器映射到宿主机的监听地址。默认仅监听本机回环供本机 Nginx 反代；如端口冲突可改为 `127.0.0.1:8080` |
 | `PANEL_ADMIN_USERNAME` | 否 | 字符串（默认 `admin`） | 面板管理员登录用户名 |
@@ -259,12 +260,12 @@ conda run -n telegram-admin-panel docker compose ps
 ### 发布新版本镜像
 
 ```bash
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 推送后工作流会自动生成并推送以下标签：
-- 稳定语义化版本（如 `v0.1.1`）：同时推送 `v0.1.1`、`0.1.1`、`0.1` 与 `latest`；
+- 稳定语义化版本（如 `v0.1.2`）：同时推送 `v0.1.2`、`0.1.2`、`0.1` 与 `latest`；
 - 预发布版本（如 `v0.1.0-rc.1`）：推送 `v0.1.0-rc.1` 与 `0.1.0-rc.1`（不覆盖 `latest`）；
 - 也可在 GitHub 仓库的 **Actions → Publish Docker image to GHCR** 页面点击 **Run workflow** 手动触发构建（生成 `sha-<commit>` 标签）。
 
@@ -354,7 +355,7 @@ conda run --no-capture-output -n telegram-admin-panel python -m uvicorn panel.ma
 
 ### 出口、指纹与容量
 
-- **Resin 租约绑定**：账号首次发起 Telegram 连接前已持久化 UUID，并以 `Platform.<UUID>` 建立 Resin 租约。TDLib 与 Chromium 外部连接只能经账号 SOCKS5 中继访问外网；中继放行前核对 Resin 管理接口租约，出口变更时先关闭旧隧道再放行新连接，租约失效时暂停该账号流量。
+- **Resin 粘性出口**：账号首次发起 Telegram 连接前已持久化 UUID，并以 `Platform.<UUID>` 连接 Resin。TDLib 与 Chromium 只能经账号 SOCKS5 中继访问外网。中继使用同一代理身份请求 HTTPS 出口检测地址，检测失败或观测到出口 IP 变更时关闭旧连接。
 - **账号级设备指纹**：每个账号首次登录前会随机生成并持久化一套设备指纹（Windows、macOS、iOS 或 Android 的匹配设备型号、系统版本、客户端版本、`zh-hans` 系统语言，以及同平台 Chromium `User-Agent` 与 `zh-CN` 语言），在后续登录、退出重登、重连和重启后保持复用。Telegram 返回 `FLOOD_WAIT` 时按服务端要求暂停写入。 [Telegram 设备字段](https://core.telegram.org/method/initConnection) · [Telegram 限流](https://core.telegram.org/api/errors)
 - **容量与隐私边界**：默认容量为 1,000 个账号、32 个并发在线会话和 4 个并发隔离浏览器，实际并发受服务器配置、活跃度和媒体体积影响。密聊加密端点位于自托管服务中；Web Push 使用从主密钥派生的稳定 VAPID 密钥且仅投递账号/对话标识与静音状态（[RFC 8291](https://www.rfc-editor.org/rfc/rfc8291.html)）；小程序设备与安全存储按面板账号、Telegram 用户、机器人与来源隔离加密保存（[Telegram Web 事件](https://core.telegram.org/api/web-events)）。
 

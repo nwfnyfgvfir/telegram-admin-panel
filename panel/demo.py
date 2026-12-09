@@ -48,8 +48,7 @@ def seed(store: Store, directory) -> None:
         return
     gateway = store.create_gateway({
         "name": "主要出口", "host": "resin.example", "port": 2260,
-        "admin_url": "https://resin.example", "platform": "Default",
-        "proxy_token": "demo-token", "admin_token": "demo-token",
+        "platform": "Default", "proxy_token": "demo-token",
     })
     for index, (name, group, username, pinned) in enumerate(ACCOUNTS, 5001):
         account = store.create_account(name, group, gateway["id"] if index != 5006 else None, 1000)

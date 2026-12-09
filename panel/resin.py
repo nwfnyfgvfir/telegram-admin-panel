@@ -4,11 +4,10 @@ import ipaddress
 import logging
 import struct
 import time
-import uuid
 from dataclasses import dataclass
-from urllib.parse import quote
 
 import httpx
+from socksio.exceptions import ProtocolError
 
 from panel.store import Store
 
@@ -16,6 +15,7 @@ from panel.store import Store
 log = logging.getLogger(__name__)
 SUCCEEDED = b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00"
 FAILED = b"\x05\x01\x00\x01\x00\x00\x00\x00\x00\x00"
+EGRESS_PROBE_URL = "https://api.ipify.org"
 
 
 class RouteUnavailable(Exception):
@@ -119,54 +119,33 @@ def public_address(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
+async def proxy_get(client: httpx.AsyncClient, url: str, **kwargs) -> httpx.Response:
+    opening_stream = None
+
+    async def track_connection(event, info):
+        nonlocal opening_stream
+        if event.endswith(".connect_tcp.complete"):
+            opening_stream = info["return_value"]
+        elif event.endswith(".start_tls.complete"):
+            opening_stream = None
+
+    try:
+        return await client.get(url, extensions={"trace": track_connection}, **kwargs)
+    except ProtocolError:
+        raise RouteUnavailable("代理返回了无效的 SOCKS5 握手响应") from None
+    finally:
+        # A failed SOCKS handshake can leave the stream outside the HTTP connection pool.
+        if opening_stream is not None:
+            await opening_stream.aclose()
+
+
 class ResinClient:
-    def __init__(self, gateway: dict, http: httpx.AsyncClient) -> None:
+    def __init__(self, gateway: dict) -> None:
         self.gateway = gateway
-        self.http = http
-        self.platform_id: str | None = None
 
-    async def get(self, path: str, params: dict | None = None) -> dict | list:
-        url = f"{self.gateway['admin_url']}/api/v1/{path}"
-        try:
-            response = await self.http.get(
-                url, params=params, headers={"Authorization": f"Bearer {self.gateway['admin_token']}"},
-            )
-            response.raise_for_status()
-            return response.json()
-        except (httpx.HTTPError, ValueError):
-            raise RouteUnavailable("Resin 管理接口不可用或凭据无效") from None
-
-    async def platform(self) -> str:
-        if self.platform_id is None:
-            name = self.gateway["platform"]
-            payload = await self.get("platforms", {"keyword": name, "limit": 100})
-            items = payload if isinstance(payload, list) else payload.get("items", [])
-            for item in items:
-                if item.get("name") == name:
-                    try:
-                        self.platform_id = str(uuid.UUID(item["id"]))
-                        break
-                    except (ValueError, KeyError, TypeError):
-                        raise RouteUnavailable("Resin 返回的平台标识无效") from None
-            else:
-                raise RouteUnavailable("Resin 平台不存在")
-        return self.platform_id
-
-    async def lease(self, account_id: str) -> str:
-        platform_id = await self.platform()
-        payload = await self.get(f"platforms/{platform_id}/leases/{quote(account_id, safe='')}")
-        try:
-            if payload["account"] != account_id or payload["platform_id"] != platform_id:
-                raise ValueError
-            address = ipaddress.ip_address(payload["egress_ip"])
-            if not public_address(str(address)):
-                raise ValueError
-            return str(address)
-        except (KeyError, TypeError, ValueError):
-            raise RouteUnavailable("Resin 出口租约无法核对") from None
-
-    def username(self, account_id: str) -> str:
-        return f"{self.gateway['platform']}.{account_id}"
+    def username(self, account_id: str | None) -> str:
+        platform = self.gateway["platform"]
+        return f"{platform}.{account_id}" if account_id is not None else platform
 
     async def dial(self, account_id: str, host: str, port: int):
         return await socks_connect(
@@ -174,19 +153,38 @@ class ResinClient:
             self.gateway["proxy_token"], host, port,
         )
 
-    async def resolve(self, account_id: str, host: str) -> tuple[str, int]:
-        literal = self.gateway["host"]
-        if ":" in literal:
-            literal = f"[{literal}]"
+    def _client(self, account_id: str | None) -> httpx.AsyncClient:
+        host = self.gateway["host"]
+        if ":" in host:
+            host = f"[{host}]"
         proxy = httpx.Proxy(
-            f"socks5://{literal}:{self.gateway['port']}",
+            f"socks5h://{host}:{self.gateway['port']}",
             auth=(self.username(account_id), self.gateway["proxy_token"]),
         )
+        return httpx.AsyncClient(proxy=proxy, timeout=6, trust_env=False)
+
+    async def egress_ip(self, account_id: str | None = None) -> str:
         try:
-            async with httpx.AsyncClient(proxy=proxy, timeout=6, trust_env=False) as client:
+            async with asyncio.timeout(8), self._client(account_id) as client:
+                response = await proxy_get(client, EGRESS_PROBE_URL)
+                response.raise_for_status()
+                address = str(ipaddress.ip_address(response.text.strip()))
+                if not public_address(address):
+                    raise ValueError
+                return address
+        except (TimeoutError, httpx.TimeoutException):
+            raise RouteUnavailable("SOCKS5 代理检测超时") from None
+        except httpx.ProxyError:
+            raise RouteUnavailable("SOCKS5 认证失败或代理无法建立目标连接") from None
+        except (httpx.HTTPError, ValueError):
+            raise RouteUnavailable("无法通过 SOCKS5 代理确认出口 IP") from None
+
+    async def resolve(self, account_id: str, host: str) -> tuple[str, int]:
+        try:
+            async with self._client(account_id) as client:
                 for query_type, record_type in (("A", 1), ("AAAA", 28)):
-                    response = await client.get(
-                        "https://1.1.1.1/dns-query",
+                    response = await proxy_get(
+                        client, "https://1.1.1.1/dns-query",
                         params={"name": host, "type": query_type}, headers={"accept": "application/dns-json"},
                     )
                     response.raise_for_status()
@@ -257,6 +255,19 @@ class AccountRoute:
             tunnel.abort()
         self.tunnels.clear()
 
+    def _verify(self, exit_ip: str) -> None:
+        if self.exit_ip != exit_ip:
+            self._abort_tunnels()
+        self.exit_ip = exit_ip
+        self.changed_at = time.time()
+        self.status = "verified"
+        self.reason = None
+
+    def _block(self, reason: str) -> None:
+        self._abort_tunnels()
+        self.status = "blocked"
+        self.reason = reason
+
     async def open(self, host: str, port: int, downstream: asyncio.StreamWriter | None = None):
         async with self.lock:
             if self.closed:
@@ -266,15 +277,8 @@ class AccountRoute:
             try:
                 async with asyncio.timeout(15):
                     target = await self.destination(host, port)
-                    await self.resin.platform()
                     reader, writer = await self.resin.dial(self.account_id, target, port)
-                    exit_ip = await self.resin.lease(self.account_id)
-                    if self.exit_ip != exit_ip:
-                        self._abort_tunnels()
-                    self.exit_ip = exit_ip
-                    self.changed_at = time.time()
-                    self.status = "verified"
-                    self.reason = None
+                    self._verify(await self.resin.egress_ip(self.account_id))
                     self.tunnels[writer] = Tunnel(downstream, writer)
                     return reader, writer
             except InvalidDestination:
@@ -282,10 +286,9 @@ class AccountRoute:
             except (RouteUnavailable, OSError, asyncio.IncompleteReadError) as error:
                 if writer:
                     writer.close()
-                self._abort_tunnels()
-                self.status = "blocked"
-                self.reason = str(error) if isinstance(error, RouteUnavailable) else "Resin 连接中断"
-                raise RouteUnavailable(self.reason) from None
+                reason = str(error) if isinstance(error, RouteUnavailable) else "Resin 连接中断"
+                self._block(reason)
+                raise RouteUnavailable(reason) from None
             except asyncio.CancelledError:
                 if writer:
                     writer.close()
@@ -299,23 +302,40 @@ class AccountRoute:
             if not self.tunnels or self.closed:
                 return
             try:
-                lease = await self.resin.lease(self.account_id)
-                if lease != self.exit_ip:
+                if await self.resin.egress_ip(self.account_id) != self.exit_ip:
                     raise RouteUnavailable("Resin 已更换出口，正在等待连接恢复")
                 self.changed_at = time.time()
             except RouteUnavailable as error:
-                self._abort_tunnels()
-                self.status = "blocked"
-                self.reason = str(error)
+                self._block(str(error))
 
     def release(self, writer: asyncio.StreamWriter) -> None:
         self.tunnels.pop(writer, None)
         writer.close()
 
     async def probe(self) -> dict:
-        _, writer = await self.open("1.1.1.1", 443)
-        self.release(writer)
-        return self.snapshot()
+        async with self.lock:
+            if self.closed:
+                raise RouteUnavailable("账号代理已关闭")
+            self.ready.clear()
+            try:
+                self._verify(await self.resin.egress_ip(self.account_id))
+            except RouteUnavailable as error:
+                self._block(str(error))
+                raise
+            finally:
+                self.ready.set()
+            return self.snapshot()
+
+    async def reconfigure(self, gateway: dict) -> None:
+        async with self.lock:
+            route_fields = ("host", "port", "platform", "proxy_token")
+            if self.closed or all(self.resin.gateway[field] == gateway[field] for field in route_fields):
+                return
+            self._abort_tunnels()
+            self.cache.clear()
+            self.resin = ResinClient(gateway)
+            self.exit_ip = self.changed_at = self.reason = None
+            self.status = "pending"
 
     async def close(self) -> None:
         async with self.lock:
@@ -328,7 +348,6 @@ class Broker:
     def __init__(self, store: Store) -> None:
         self.store = store
         self.routes: dict[str, AccountRoute] = {}
-        self.http = httpx.AsyncClient(timeout=5, trust_env=False)
         self.server: asyncio.Server | None = None
         self.monitor_task: asyncio.Task | None = None
         self.clients: set[asyncio.Task] = set()
@@ -339,8 +358,13 @@ class Broker:
 
     def bind(self, account_id: str, gateway: dict) -> AccountRoute:
         if account_id not in self.routes:
-            self.routes[account_id] = AccountRoute(account_id, ResinClient(gateway, self.http))
+            self.routes[account_id] = AccountRoute(account_id, ResinClient(gateway))
         return self.routes[account_id]
+
+    async def reconfigure_gateway(self, gateway_id: str) -> None:
+        routes = [route for route in self.routes.values() if route.resin.gateway["id"] == gateway_id]
+        if routes and (gateway := self.store.gateway(gateway_id, secrets=True)):
+            await asyncio.gather(*(route.reconfigure(gateway) for route in routes))
 
     async def remove(self, account_id: str) -> None:
         if route := self.routes.pop(account_id, None):
@@ -358,7 +382,6 @@ class Broker:
         for task in active:
             task.cancel()
         await asyncio.gather(*active, return_exceptions=True)
-        await self.http.aclose()
 
     async def watch(self) -> None:
         while True:

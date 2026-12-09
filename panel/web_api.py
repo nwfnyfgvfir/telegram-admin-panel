@@ -56,7 +56,9 @@ async def launch(panel, account: str, url: str, kind: str, **metadata) -> dict:
     if not device:
         raise HTTPException(404, "账号不存在")
     page_id = str(uuid.uuid4())
-    async with panel.page_lock:
+    async with panel.pool.lock(account), panel.page_lock:
+        if panel.store.account(account) is None:
+            raise HTTPException(404, "账号不存在")
         present = panel.pages.get(account)
         if present is not None:
             raise HTTPException(409, "此账号正在打开另一个网页")

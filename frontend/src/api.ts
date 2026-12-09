@@ -71,7 +71,7 @@ export type AccountDetail = Account & {
     source: 'tdlib' | 'persisted' | 'demo'
   } | null
 }
-export type Gateway = { id: string; name: string; host: string; port: number; admin_url: string; platform: string }
+export type Gateway = { id: string; name: string; host: string; port: number; platform: string }
 export type Workspace = {
   accounts: Account[]
   gateways: Gateway[]

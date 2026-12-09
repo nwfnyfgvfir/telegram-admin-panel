@@ -290,16 +290,20 @@ async def states(request: Request):
 @app.delete("/internal/accounts/{account_id}")
 async def stop(request: Request, account_id: uuid.UUID):
     async with request.app.state.lock:
-        if worker := request.app.state.clients.pop(str(account_id), None):
-            await worker.stop()
+        await stop_worker(request.app.state.clients, str(account_id))
     return {"stopped": True}
+
+
+async def stop_worker(workers: dict[str, TelegramProcess], account: str) -> None:
+    if worker := workers.get(account):
+        await worker.stop()
+        del workers[account]
 
 
 @app.delete("/internal/accounts/{account_id}/storage")
 async def remove_storage(request: Request, account_id: uuid.UUID):
     async with request.app.state.lock:
-        if str(account_id) in request.app.state.clients:
-            raise HTTPException(409, "请先停止 Telegram 会话")
+        await stop_worker(request.app.state.clients, str(account_id))
         root = Path(os.environ.get("TD_DATA_DIR", "data/tdlib")).resolve()
         target = root / str(account_id)
         if target.exists():

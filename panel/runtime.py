@@ -29,14 +29,21 @@ class RemoteRuntime:
         return f"{self.settings.browser_runtime}/internal/pages/{account_id}/{page_id}"
 
     async def request(self, method: str, url: str, **kwargs) -> dict:
+        service = "Telegram 工作进程" if url.startswith(self.telegram()) else "隔离浏览器工作进程"
         try:
-            response = await self.http.request(method, url, **kwargs)
+            try:
+                response = await self.http.request(method, url, **kwargs)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if method != "DELETE":
+                    raise
+                await asyncio.sleep(0.3)
+                response = await self.http.request(method, url, **kwargs)
         except httpx.TimeoutException:
-            raise HTTPException(504, "内部服务响应超时，请核对操作状态") from None
+            raise HTTPException(504, f"{service}响应超时，请核对操作状态") from None
         except httpx.HTTPError:
-            raise HTTPException(503, "内部服务暂时不可用") from None
+            raise HTTPException(503, f"无法连接{service}，请在服务恢复后重试") from None
         if response.is_error:
-            detail = response.json()["detail"] if "json" in response.headers.get("content-type", "") else "内部服务请求失败"
+            detail = response.json()["detail"] if "json" in response.headers.get("content-type", "") else f"{service}请求失败"
             raise HTTPException(response.status_code, detail)
         return response.json()
 

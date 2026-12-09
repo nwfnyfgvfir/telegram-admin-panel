@@ -649,18 +649,22 @@ async def close_page(request: Request, account_id: uuid.UUID, page_id: uuid.UUID
     async with request.app.state.lock:
         session = pages.get(str(account_id))
         if session and session.identity == str(page_id):
-            pages.pop(str(account_id))
             await session.close()
+            if pages.get(str(account_id)) is session:
+                pages.pop(str(account_id))
     return {"closed": True}
 
 
 @app.delete("/internal/storage/{account_id}", dependencies=[Depends(internal_access)])
 async def remove_storage(request: Request, account_id: uuid.UUID):
-    async with request.app.state.lock:
-        if str(account_id) in request.app.state.pages:
-            raise HTTPException(409, "请先关闭账号网页")
+    state = request.app.state
+    account = str(account_id)
+    async with state.lock:
+        if session := state.pages.get(account):
+            await session.close()
+            state.pages.pop(account, None)
         for suffix in (".state", ".mini.sqlite3", ".mini.sqlite3-journal"):
-            (request.app.state.directory / f"{account_id}{suffix}").unlink(missing_ok=True)
+            (state.directory / f"{account}{suffix}").unlink(missing_ok=True)
     return {"removed": True}
 
 
