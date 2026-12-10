@@ -14,7 +14,7 @@ from websockets.exceptions import WebSocketException
 
 from panel.device import browser_device
 from panel.http import COOKIE, AccountId, Input, safe_json, stream_response, unexpired, valid_origin
-from panel.telegram_api import deduplicate_message, td
+from panel.telegram_api import deduplicate_message, td, text_message
 
 
 router = APIRouter()
@@ -119,6 +119,7 @@ async def mini_app(request: Request, account: AccountId, body: OpenMiniApp):
 class BotButton(Input):
     row: int = Field(ge=0, le=100)
     column: int = Field(ge=0, le=100)
+    operation_id: uuid.UUID = Field(default_factory=uuid.uuid4)
     authorize_login: bool = False
     write_access: bool = False
 
@@ -128,11 +129,18 @@ async def bot_button(request: Request, account: AccountId, chat_id: int, message
     panel = request.app.state.panel
     message = await panel.pool.call(account, td("getMessage", chat_id=chat_id, message_id=message_id))
     try:
-        button = message["reply_markup"]["rows"][body.row][body.column]
+        markup = message["reply_markup"]
+        button = markup["rows"][body.row][body.column]
         action = button["type"]
     except (KeyError, TypeError, IndexError):
         raise HTTPException(404, "该机器人按钮已不可用") from None
     kind = action["@type"]
+    if kind == "keyboardButtonTypeText" and markup.get("@type") == "replyMarkupShowKeyboard":
+        return await deduplicate_message(
+            panel, account, chat_id, str(body.operation_id),
+            td("sendMessage", chat_id=chat_id, topic_id=message.get("topic_id"),
+               input_message_content=text_message(button["text"], clear_draft=False)),
+        )
     if kind == "keyboardButtonTypeWebApp":
         await require_browser(panel, account)
         bot_user_id = message.get("sender_id", {}).get("user_id")

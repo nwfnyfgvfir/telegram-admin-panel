@@ -1,5 +1,5 @@
-import { useCallback, useDeferredValue, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
-import { Archive, ArrowLeft, ArrowUpRight, ChartNoAxesColumn, Clock3, Ellipsis, Globe2, ImagePlus, ListChecks, MessageCircle, Paperclip, Plus, Search, Send, Settings2, Smile, Terminal, X } from 'lucide-react'
+import { useCallback, useDeferredValue, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { Archive, ArrowLeft, ArrowUpRight, ChartNoAxesColumn, Clock3, Ellipsis, Globe2, ImagePlus, ListChecks, Maximize, MessageCircle, Minimize, Paperclip, Plus, Search, Send, Settings2, Smile, Terminal, X } from 'lucide-react'
 import { api, errorText, patch, post, type Account, type Chat, type Content, type FormattedText, type InvoiceSource, type Message, type Notify, type SponsoredMessage, type WebPage, type Workspace } from './api'
 import { AccountTools, BrowserWindow, InvoiceWindow, MiniAppForm, PollForm, StoryForm } from './ChatTools'
 import { canEditCaption, contentText, MessageBubble, RichText, SponsoredCard } from './ChatMessage'
@@ -30,13 +30,40 @@ export default function Chats({ data, selected, onSelect, notify, onAccountSetti
 }) {
   const account = data.accounts.find((candidate) => candidate.id === selected) ?? data.accounts[0]
   const [draftEntries] = useState(() => new Map<string, CloudDraft>())
+  const [fullscreen, setFullscreen] = useState(false)
+  const scrollBeforeFullscreen = useRef<number | null>(null)
+
+  useLayoutEffect(() => {
+    if (!fullscreen && scrollBeforeFullscreen.current !== null) {
+      window.scrollTo(0, scrollBeforeFullscreen.current)
+      scrollBeforeFullscreen.current = null
+    }
+  }, [fullscreen])
+
+  useEffect(() => {
+    if (!fullscreen) return
+    function exitOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]')) {
+        setFullscreen(false)
+      }
+    }
+    window.addEventListener('keydown', exitOnEscape)
+    return () => window.removeEventListener('keydown', exitOnEscape)
+  }, [fullscreen])
+
+  function toggleFullscreen() {
+    if (!fullscreen) scrollBeforeFullscreen.current = window.scrollY
+    setFullscreen(!fullscreen)
+  }
+
   if (!account) return <section className="panel"><Empty title="添加账号后即可打开 Telegram 对话" /></section>
   return <AccountChat key={account.id} account={account} accounts={data.accounts} draftEntries={draftEntries} onSelect={onSelect} notify={notify}
-    onAccountSettings={() => onAccountSettings(account)} />
+    onAccountSettings={() => onAccountSettings(account)} fullscreen={fullscreen} onToggleFullscreen={toggleFullscreen} />
 }
 
-function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAccountSettings }: {
+function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAccountSettings, fullscreen, onToggleFullscreen }: {
   account: Account; accounts: Account[]; draftEntries: Map<string, CloudDraft>; onSelect: (id: string) => void; notify: Notify; onAccountSettings: () => void
+  fullscreen: boolean; onToggleFullscreen: () => void
 }) {
   const path = `/accounts/${account.id}`
   const [state, setState] = useState<Account>(account)
@@ -105,6 +132,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const chatView = useRef(0)
   const connectionView = useRef(0)
   const connectionPending = useRef(false)
+  const pendingCommands = useRef(new Set<string>())
   const sendResults = useRef(new Map<number, boolean>())
   const pendingOperation = useRef<{ message: number; id: string } | null>(null)
   const chatId = chat?.id
@@ -482,16 +510,40 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     catch (error) { notify(errorText(error), 'error') }
   }
   async function botButton(message: Message, row: number, column: number, grant = false, writeAccess = false) {
+    const activeView = chatView.current
     try {
-      const result = await post<{ web?: WebPage; invoice?: InvoiceSource; answer?: { text?: string; url?: string }; login?: { domain: string; request_write_access: boolean } }>(
-        `${path}/chats/${message.chat_id}/messages/${message.id}/button`, { row, column, authorize_login: grant, write_access: writeAccess },
+      const result = await post<{ message?: Message; web?: WebPage; invoice?: InvoiceSource; answer?: { text?: string; url?: string }; login?: { domain: string; request_write_access: boolean } }>(
+        `${path}/chats/${message.chat_id}/messages/${message.id}/button`, {
+          row, column, operation_id: crypto.randomUUID(), authorize_login: grant, write_access: writeAccess,
+        },
       )
+      const sent = result.message
+      if (sent && chatView.current === activeView) setHistory((old) => [sent, ...old.filter((item) => item.id !== sent.id)])
       if (result.web) setWeb(result.web)
       if (result.invoice) setInvoice(result.invoice)
       if (result.answer?.text) notify(result.answer.text)
       if (result.answer?.url) setLink(result.answer.url)
       setBotLogin(result.login ? { ...result.login, message, row, column } : null)
     } catch (error) { notify(errorText(error), 'error') }
+  }
+  async function sendCommand(command: string) {
+    if (!chatId || !connected || flooded) return
+    const activeView = chatView.current
+    const key = `${chatId}:${topicId ?? ''}:${command}`
+    if (pendingCommands.current.has(key)) return
+    pendingCommands.current.add(key)
+    try {
+      const { message } = await post<{ message: Message }>(`${path}/chats/${chatId}/messages`, {
+        text: command, operation_id: crypto.randomUUID(), preserve_draft: true, forum_topic: topicId,
+      })
+      if (chatView.current === activeView) {
+        setHistory((old) => [message, ...old.filter((item) => item.id !== message.id)])
+        requestAnimationFrame(() => {
+          if (messagesRef.current) messagesRef.current.scrollTop = messagesRef.current.scrollHeight
+        })
+      }
+    } catch (error) { notify(errorText(error), 'error') }
+    finally { pendingCommands.current.delete(key) }
   }
   async function mutate(message: Message, kind: 'delete' | 'forward', argument?: number | boolean) {
     const url = `${path}/chats/${message.chat_id}/messages/${message.id}`
@@ -521,6 +573,11 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     return interact(current, 'reaction', { emoji, remove })
   }
   const flooded = (state.flood_until ?? 0) > Date.now() / 1000
+  const fullscreenLabel = fullscreen ? '退出全屏' : '全屏对话'
+  const fullscreenControl = <button type="button" className="icon-button" title={fullscreenLabel}
+    aria-label={fullscreenLabel} aria-pressed={fullscreen} onClick={onToggleFullscreen}>
+    {fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
+  </button>
   return <>
     <section className="page-title chat-title"><div><h1>Telegram 对话</h1><p>切换账号，在当前 Resin 出口下收发消息。</p></div>
       <div className="chat-title-actions">
@@ -531,11 +588,13 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       </div>
     </section>
     {state.diagnostics_enabled ? <ConnectionLog path={path} onClosed={closeDiagnostics} /> : null}
-    <section className={`chat-shell panel ${mobileChat ? 'mobile-open' : ''}`}>
+    <section className={`chat-shell panel${mobileChat ? ' mobile-open' : ''}${fullscreen ? ' chat-fullscreen' : ''}`}>
       <aside className="chat-list">
         <div className="chat-identity"><Avatar name={account.name} /><div><label htmlFor="chat-account">当前账号</label>
           <select id="chat-account" value={account.id} onChange={(event) => onSelect(event.target.value)}>{accounts.map((candidate) =>
-            <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</select></div><StatusPill status={state.status} /></div>
+            <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</select></div><StatusPill status={state.status} />
+          <span className={connected && chat ? 'chat-list-fullscreen-mobile' : undefined}>{fullscreenControl}</span>
+        </div>
         {connected ? <>
           <div className="chat-controls"><form className="search-field" onSubmit={searchAll}><Search size={16} />
             <input aria-label="搜索对话" placeholder="搜索对话（回车搜索消息）" value={chatSearch} onChange={(event) => setChatSearch(event.target.value)} /></form>
@@ -563,7 +622,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
         {!connected ? <TelegramLogin account={{ ...state, gateway_id: account.gateway_id }} path={path} connecting={connecting} error={connectError} onConnect={connect}
           onSettings={onAccountSettings} onUpdate={setState} /> : chat ? <>
           <div className="chat-heading"><button className="icon-button mobile-back" onClick={() => setMobileChat(false)} aria-label="返回对话列表"><ArrowLeft size={19} /></button>
-            <Avatar name={chat.title} small /><div><h2>{chat.title}</h2><span>{chat.type['@type'] === 'chatTypeSecretChat' ? '秘密聊天' : channel ? '频道' : 'Telegram 对话'}</span></div>
+            <Avatar name={chat.title} small /><div className="chat-heading-name"><h2>{chat.title}</h2><span>{chat.type['@type'] === 'chatTypeSecretChat' ? '秘密聊天' : channel ? '频道' : 'Telegram 对话'}</span></div>
             <div className="chat-heading-actions">
               {chat.view_as_topics ? <button className="button secondary compact" onClick={() => {
                 void post<{ topics: { info: { forum_topic_id: number; name: string } }[] }>(`${path}/actions/forums`, { chat_id: chatId, values: { query: '' } })
@@ -574,6 +633,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
               <button className="icon-button" aria-label="搜索当前对话" title="搜索当前对话" onClick={() => { setHistorySearch((value) => !value); setSearchText('') }}><Search size={18} /></button>
               <button className="icon-button" aria-label="批量选择消息" aria-pressed={selection !== null}
                 onClick={() => { setSelection(selection ? null : new Set()); batchOperation.current = null }}><ListChecks size={19} /></button>
+              {fullscreenControl}
               <button className="icon-button" aria-label="对话工具" title="对话工具" onClick={() => setAction('chat')}><Ellipsis size={21} /></button></div></div>
           {topics ? <div className="chat-search"><select aria-label="切换话题" value={topicId ?? ''} onChange={(event) => {
             const next = Number(event.target.value) || null
@@ -589,7 +649,8 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
             {history.slice().reverse().map((message) => <MessageBubble key={message.id} path={path} message={message}
               selected={selection?.has(message.id)} highlighted={highlighted?.id === message.id}
               onSelect={() => toggleMessage(message.id)} onInfo={() => setMessageInfo(message)}
-              onLink={setLink} onInvoice={setInvoice} onBot={(row, column) => void botButton(message, row, column)}
+              onLink={setLink} onCommand={selection || flooded ? undefined : (command) => void sendCommand(command)}
+              onInvoice={setInvoice} onBot={(row, column) => void botButton(message, row, column)}
               onReply={() => beginReply(message)}
               onEdit={() => void beginEdit(message)}
               onReact={(emoji) => void react(message, emoji)} onReactionPicker={() => setReactionPicker(message)}

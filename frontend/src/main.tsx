@@ -1,6 +1,6 @@
 import { StrictMode, Suspense, lazy, useCallback, useEffect, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowRight, Cable, CheckCircle2, ChevronRight, CircleAlert, Layers3, LogOut, MessageCircle, RefreshCw, X } from 'lucide-react'
+import { Activity, ArrowRight, Cable, CheckCircle2, ChevronRight, CircleAlert, Layers3, LogOut, MessageCircle, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from 'lucide-react'
 import { Accounts, AccountEditor } from './Accounts'
 import { Gateways } from './Gateways'
 import { NotificationControl } from './NotificationControl'
@@ -46,6 +46,7 @@ function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [data, setData] = useState<Workspace | null>(null)
   const [view, setView] = useState<View>('accounts')
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [focus, setFocus] = useState<string | null>(null)
   const [editor, setEditor] = useState<Account | 'new' | null>(null)
   const [bootError, setBootError] = useState('')
@@ -104,19 +105,25 @@ function App() {
   if (!session) return <div className="boot"><Layers3 size={29} />{bootError ? <><Err message={bootError} /><button className="button secondary" onClick={() => void getSession()}>重试</button></> : '连接管理面板…'}</div>
   if (!session.authenticated) return <SignIn demo={session.demo} onSignIn={setSession} />
   const nav = NAV.find((item) => item.key === view)!
+  const sidebarLabel = sidebarCollapsed ? '展开侧栏' : '收起侧栏'
   const editingAccount = editor && editor !== 'new' ? data?.accounts.find(({ id }) => id === editor.id) ?? editor : undefined
-  return <div className="workspace">
-    <aside className="sidebar">
+  return <div className={`workspace${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
+    <aside className="sidebar" id="workspace-sidebar">
       <Brand />
       <nav aria-label="工作台导航">{NAV.map(({ key, name, icon: Icon }) => <button key={key} className={`nav-button ${view === key ? 'active' : ''}`}
-        aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}><Icon size={19} /><span>{name}</span>{view === key ? <ChevronRight size={15} className="nav-arrow" /> : null}</button>)}</nav>
+        aria-label={name} title={name} aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}><Icon size={19} /><span>{name}</span>{view === key ? <ChevronRight size={15} className="nav-arrow" /> : null}</button>)}</nav>
       <div className="sidebar-bottom">
         <div className="runtime-marker"><Activity size={15} /><div><strong>{session.demo ? '演示环境' : '自托管工作台'}</strong><small>{session.demo ? '示例数据仅供预览' : '单管理员'}</small></div></div>
       </div>
     </aside>
     <div className="main-column">
       <header className="topbar">
-        <div className="breadcrumb"><span>工作台</span><ChevronRight size={14} /><strong>{nav.name}</strong></div>
+        <div className="breadcrumb">
+          <button type="button" className="icon-button sidebar-toggle" title={sidebarLabel} aria-label={sidebarLabel} aria-controls="workspace-sidebar"
+            aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}>
+            {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          </button><span>工作台</span><ChevronRight size={14} /><strong>{nav.name}</strong>
+        </div>
         <div className="top-actions"><button className="icon-button" aria-label="刷新工作台" title="刷新工作台" onClick={() => void refresh()}><RefreshCw size={17} /></button>
           <NotificationControl demo={session.demo} onAccount={setNotificationAccount} />
           <span className="top-divider" /><Avatar name={session.username || '管理员'} small /><span className="admin-name">{session.username}</span>

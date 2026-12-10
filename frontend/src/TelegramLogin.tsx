@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { LockKeyhole, Phone } from 'lucide-react'
+import { LockKeyhole, Phone, QrCode } from 'lucide-react'
 import { errorText, post, type Account } from './api'
 import { Err } from './ui'
 
@@ -21,11 +21,12 @@ export function TelegramLogin({ account, path, connecting, error, onConnect, onS
     setBusy(true)
     setFailure('')
     try {
-      const state = await post<Account>(`${path}/auth`, { step: action, value, new_password: newPassword, hint })
+      const fields = action === 'recover' ? { value, new_password: newPassword, hint } : action === step ? { value } : {}
+      const state = await post<Account>(`${path}/auth`, { step: action, ...fields })
       onUpdate(state)
       setValue('')
       if (action === 'recover_request') setRecovery(true)
-      if (action === 'recover') { setRecovery(false); setNewPassword(''); setHint('') }
+      if (action === 'recover' || action === 'qr' || action === 'switch_phone') { setRecovery(false); setNewPassword(''); setHint('') }
     }
     catch (error) { setFailure(errorText(error)) }
     finally { setBusy(false) }
@@ -34,13 +35,23 @@ export function TelegramLogin({ account, path, connecting, error, onConnect, onS
     'authorizationStateWaitPhoneNumber', 'authorizationStateWaitCode', 'authorizationStateWaitPassword',
     'authorizationStateWaitEmailAddress', 'authorizationStateWaitEmailCode',
   ].includes(auth ?? '')
+  const scanning = account.status === 'authorization' && auth === 'authorizationStateWaitOtherDeviceConfirmation'
+  const needsVerification = account.status === 'authorization' &&
+    (auth === 'authorizationStateWaitRegistration' || auth === 'authorizationStateWaitPremiumPurchase')
+  const preparing = account.status === 'authorization' && !ready && !scanning && !needsVerification
   const paused = account.status === 'blocked' || account.status === 'worker_error'
   return <div className="auth-stage">
     <div className="empty-mark"><LockKeyhole size={23} /></div>
     <h2>{paused ? '会话已暂停' : '登录 Telegram'}</h2>
     <p>{account.reason || (account.gateway_id ? '先确认账号出口，再完成 Telegram 授权。' : '登录前需要为此账号绑定 Resin 网关。')}</p>
     <Err message={failure || error} />
-    {account.status === 'authorization' && auth === 'authorizationStateWaitOtherDeviceConfirmation' ? <div className="qr-auth">
+    {ready || scanning || needsVerification ? <div className="auth-methods" role="group" aria-label="登录方式">
+      <button className={`button ${scanning ? 'secondary' : 'primary'}`} type="button" aria-pressed={!scanning} disabled={busy}
+        onClick={() => { if (scanning) void submit('switch_phone') }}><Phone size={16} />手机号登录</button>
+      <button className={`button ${scanning ? 'primary' : 'secondary'}`} type="button" aria-pressed={scanning} disabled={busy}
+        onClick={() => { if (!scanning) void submit('qr') }}><QrCode size={16} />扫码登录</button>
+    </div> : null}
+    {scanning ? <div className="qr-auth">
       <img key={account.auth?.link} alt="Telegram 登录二维码" src={`/api${path}/auth/qr`} />
       <p>在已登录的 Telegram 客户端中选择「设备」，扫描此二维码。</p>
     </div> : ready && recovery && step === 'password' ? <form className="form" onSubmit={(event) => {
@@ -58,14 +69,14 @@ export function TelegramLogin({ account, path, connecting, error, onConnect, onS
         inputMode={step === 'phone' ? 'tel' : step.endsWith('code') ? 'numeric' : 'text'}
         onChange={(event) => setValue(event.target.value)} placeholder={step === 'phone' ? '+86' : undefined} /></label>
       {account.auth?.password_hint ? <p className="muted">密码提示 · {account.auth.password_hint}</p> : null}
-      <div className="modal-actions">{step === 'phone' ? <button type="button" className="button secondary" onClick={() => void submit('qr')} disabled={busy}>扫码登录</button> : null}
+      <div className="modal-actions">
         {step === 'code' ? <button type="button" className="button secondary" onClick={() => void submit('resend')} disabled={busy}>重新获取验证码</button> : null}
         {step === 'password' && account.auth?.has_recovery_email_address ? <button type="button" className="button secondary"
           onClick={() => void submit('recover_request')} disabled={busy}>发送恢复验证码</button> : null}
-        <button className="button primary" disabled={busy}><Phone size={15} />继续</button></div>
-    </form> : auth === 'authorizationStateWaitRegistration' || auth === 'authorizationStateWaitPremiumPurchase' ? (
+        <button className="button primary" disabled={busy}>继续</button></div>
+    </form> : needsVerification ? (
       <p>请先在官方客户端完成账号注册或验证，再通过已登录设备扫码接入。</p>
-    ) : <div className="modal-actions"><button className="button secondary" onClick={onSettings}>账号与代理设置</button>
+    ) : preparing ? <p role="status">正在准备登录会话…</p> : <div className="modal-actions"><button className="button secondary" onClick={onSettings}>账号与代理设置</button>
       <button className="button primary" disabled={connecting || account.status === 'connecting' || account.status === 'queued'} onClick={() => void onConnect()}>
         {account.status === 'queued' ? '排队中' : connecting || account.status === 'connecting' ? '连接中…' : '连接会话'}</button></div>}
   </div>

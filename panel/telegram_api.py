@@ -60,7 +60,8 @@ def topic(value: int | None) -> dict | None:
 
 
 class AuthStep(Input):
-    step: Literal["phone", "code", "password", "email", "email_code", "qr", "resend", "recover_request", "recover", "logout"]
+    step: Literal["phone", "code", "password", "email", "email_code", "qr", "switch_phone", "resend",
+                  "recover_request", "recover", "logout"]
     value: str = Field(default="", max_length=300)
     new_password: str = Field(default="", max_length=300)
     hint: str = Field(default="", max_length=100)
@@ -69,6 +70,7 @@ class AuthStep(Input):
 AUTH_ACTION_NAMES = {
     "phone": "提交手机号", "code": "提交验证码", "password": "提交两步验证密码", "email": "提交登录邮箱",
     "email_code": "提交邮箱验证码", "qr": "申请登录二维码", "resend": "重新获取验证码",
+    "switch_phone": "切换到手机号登录",
     "recover_request": "申请密码恢复", "recover": "恢复登录", "logout": "退出 Telegram 会话",
 }
 
@@ -88,6 +90,9 @@ async def authorize(request: Request, account: AccountId, body: AuthStep):
 
 
 async def apply_authorization(panel, account: str, body: AuthStep):
+    if body.step == "switch_phone":
+        await panel.pool.switch_to_phone(account)
+        return panel.account_view(panel.account(account), include_auth=True)
     commands = {
         "phone": lambda: td("setAuthenticationPhoneNumber", phone_number=body.value.strip()),
         "code": lambda: td("checkAuthenticationCode", code=body.value.strip()),
@@ -105,12 +110,13 @@ async def apply_authorization(panel, account: str, body: AuthStep):
         raise HTTPException(422, "请填写授权信息")
     if body.step == "recover" and not body.new_password:
         raise HTTPException(422, "请设置恢复后的两步验证密码")
-    if body.step == "logout":
-        await panel.close_page(account)
-        panel.store.update_account(account, {"pinned": False})
-    await panel.pool.call(account, commands[body.step](), authorized=body.step == "logout")
-    if body.step == "logout":
-        panel.store.clear_user(account)
+    async with panel.pool.lock(account):
+        if body.step == "logout":
+            await panel.close_page(account)
+            panel.store.update_account(account, {"pinned": False})
+        await panel.pool.call(account, commands[body.step](), authorized=body.step == "logout")
+        if body.step == "logout":
+            panel.store.clear_user(account)
     await panel.pool.refresh()
     return panel.account_view(panel.account(account), include_auth=True)
 

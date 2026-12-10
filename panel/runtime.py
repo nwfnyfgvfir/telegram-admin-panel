@@ -48,10 +48,12 @@ class RemoteRuntime:
             raise HTTPException(response.status_code, detail)
         return response.json()
 
-    async def start(self, account_id: str, database_key: str, socks_token: str, device: dict[str, str]) -> dict:
-        return await self.request("PUT", self.telegram(account_id), json={
-            "database_key": database_key, "socks_token": socks_token, "device": tdlib_device(device),
-        })
+    async def start(self, account_id: str, database_key: str, socks_token: str, device: dict[str, str], *,
+                    reset_qr: bool = False) -> dict:
+        body = {"database_key": database_key, "socks_token": socks_token, "device": tdlib_device(device)}
+        if reset_qr:
+            body["reset_qr"] = True
+        return await self.request("PUT", self.telegram(account_id), json=body, timeout=25 if reset_qr else 20)
 
     async def stop(self, account_id: str) -> None:
         await self.request("DELETE", self.telegram(account_id))
@@ -300,6 +302,25 @@ class AccountPool:
             if account_id in self.active:
                 self.active[account_id]["touched"] = time.monotonic()
 
+    async def switch_to_phone(self, account_id: str) -> None:
+        async with self.lock(account_id):
+            await self.require(account_id, authorized=False)
+            phase = self.active[account_id]["state"]["auth"]["@type"]
+            if phase == "authorizationStateWaitPhoneNumber":
+                return
+            if self.settings.mode != "live" or phase != "authorizationStateWaitOtherDeviceConfirmation":
+                raise HTTPException(409, "登录状态已变化，请按当前步骤继续")
+            device = self.store.account_device(account_id)
+            if device is None:
+                raise HTTPException(404, "账号不存在")
+            state = await self.runtime.start(
+                account_id, self.store.account_key(account_id, "tdlib"), self.store.account_key(account_id, "socks"), device,
+                reset_qr=True,
+            )
+            self.active[account_id] = {"touched": time.monotonic(), "state": state}
+            self.record_runtime_state(account_id, None, state)
+            self.changed.set()
+
     async def stop_account(self, account_id: str) -> None:
         async with self.lock(account_id):
             await self.stop_locked(account_id)
@@ -346,7 +367,10 @@ class AccountPool:
             if state["auth"]["@type"] == "authorizationStateClosed" or state.get("failure"):
                 reason = state.get("failure")
                 try:
-                    await self.stop_account(account)
+                    async with self.lock(account):
+                        if self.active.get(account) is not entry or entry["state"] is not state:
+                            continue
+                        await self.stop_locked(account)
                 except HTTPException:
                     continue
                 if reason:

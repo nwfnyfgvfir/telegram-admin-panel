@@ -62,6 +62,7 @@ class StartClient(BaseModel):
     database_key: str
     socks_token: str
     device: DeviceParameters
+    reset_qr: bool = False
 
 
 class TelegramProcess:
@@ -199,6 +200,22 @@ class TelegramProcess:
             "items": [] if reset else [{"seq": seq, "data": data} for seq, data in self.events if seq > after],
         }
 
+    async def cancel_qr(self) -> None:
+        phase = await self.call({"@type": "getAuthorizationState"}, timeout=5)
+        if phase["@type"] == "authorizationStateWaitPhoneNumber":
+            return
+        if (phase["@type"] != "authorizationStateWaitOtherDeviceConfirmation"
+                or self.auth["@type"] == "authorizationStateReady"):
+            raise TelegramError(409, "登录状态已变化，请按当前步骤继续")
+        await self.call({"@type": "logOut"}, timeout=5)
+        try:
+            await asyncio.wait_for(self.process.wait(), 10)
+        except TimeoutError:
+            raise TelegramError(504, "正在结束扫码请求，请稍后重试") from None
+        await self.reader
+        if self.process.returncode != 0 or self.auth["@type"] != "authorizationStateClosed":
+            raise TelegramError(503, "扫码会话退出异常，请重新连接")
+
     async def stop(self) -> None:
         if self.process.returncode is None:
             with contextlib.suppress(TelegramError):
@@ -261,10 +278,17 @@ async def start(request: Request, account_id: uuid.UUID, body: StartClient):
     account = str(account_id)
     async with request.app.state.lock:
         workers = request.app.state.clients
-        if account in workers and not workers[account].reader.done() and not workers[account].failure:
-            return workers[account].snapshot()
-        if previous := workers.pop(account, None):
-            await previous.stop()
+        if worker := workers.get(account):
+            if not worker.reader.done() and not worker.failure:
+                if body.reset_qr:
+                    try:
+                        await worker.cancel_qr()
+                    except TelegramError as error:
+                        status = error.code if error.code in {409, 429, 503, 504} else 422
+                        raise HTTPException(status, {"code": error.code, "message": error.message}) from None
+                if not worker.reader.done():
+                    return worker.snapshot()
+            await stop_worker(workers, account)
         if len(workers) >= int(os.environ.get("PANEL_MAX_ONLINE", "32")):
             raise HTTPException(429, "Telegram 在线容量已满")
         directory = Path(os.environ.get("TD_DATA_DIR", "data/tdlib")).resolve() / account

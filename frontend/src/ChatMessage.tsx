@@ -22,10 +22,16 @@ const INLINE_MARKS: Record<string, 'strong' | 'em' | 'u' | 's' | 'code'> = {
   textEntityTypeStrikethrough: 's', textEntityTypeCode: 'code', textEntityTypePre: 'code', textEntityTypePreCode: 'code',
 }
 
-export function RichText({ value, onLink, path }: { value: FormattedText; onLink: (url: string) => void; path?: string }) {
+export function RichText({ value, onLink, onCommand, path }: {
+  value: FormattedText; onLink: (url: string) => void; onCommand?: (command: string) => void; path?: string
+}) {
   const { text, entities = [] } = value
   const [revealed, setRevealed] = useState<Set<number>>(() => new Set())
   const marks = entities.filter((entity) => entity.offset >= 0 && entity.length > 0 && entity.offset + entity.length <= text.length)
+  const standalone = text.trim()
+  if (onCommand && !marks.length && /^\/[a-z0-9_]{1,32}(?:@[a-z0-9_]{1,32})?$/i.test(standalone)) {
+    marks.push({ offset: text.indexOf(standalone), length: standalone.length, type: { '@type': 'textEntityTypeBotCommand' } })
+  }
   const links = marks.filter(({ type }) => ['textEntityTypeUrl', 'textEntityTypeTextUrl'].includes(type['@type']))
   for (const match of text.matchAll(/(?:https?|tg):\/\/[^\s<>"“”]+/g)) {
     const offset = match.index
@@ -56,20 +62,26 @@ export function RichText({ value, onLink, path }: { value: FormattedText; onLink
     const url = link && (link.type.url ?? text.slice(link.offset, link.offset + link.length))
     if (url && /^(?:https?|tg):\/\//i.test(url)) {
       node = <button className="text-link" onClick={() => onLink(url)}>{node}</button>
+    } else if (onCommand) {
+      const entity = active.find(({ type }) => type['@type'] === 'textEntityTypeBotCommand')
+      if (entity) {
+        const command = text.slice(entity.offset, entity.offset + entity.length)
+        node = <button type="button" className="text-link" title={`发送 ${command}`} onClick={() => onCommand(command)}>{node}</button>
+      }
     }
     return <span key={start}>{node}</span>
   })}</>
 }
 
-export function MessageContent({ path, content, onLink, canSave = true }: {
-  path: string; content: Content; onLink: (url: string) => void; canSave?: boolean
+export function MessageContent({ path, content, onLink, onCommand, canSave = true }: {
+  path: string; content: Content; onLink: (url: string) => void; onCommand?: (command: string) => void; canSave?: boolean
 }) {
   const photo = content.photo?.sizes.at(-1)
   const video = content.video?.video
   const audio = content.audio?.audio ?? content.voice_note?.voice
   const url = (id: number, inline = false) => `/api${path}/files/${id}?inline=${inline}`
   const text = content.text ?? content.caption
-  const body = text?.text ? <div className="message-text"><RichText value={text} onLink={onLink} path={path} /></div> : null
+  const body = text?.text ? <div className="message-text"><RichText value={text} onLink={onLink} onCommand={onCommand} path={path} /></div> : null
   const point = content.location ?? content.venue?.location
   const dice = content['@type'] === 'messageDice'
   return <>
@@ -160,9 +172,10 @@ function PollBubble({ poll, path, onLink, onVote }: {
   </div>
 }
 
-export function MessageBubble({ path, message, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onReact, onReactionPicker, onLink, onBot, onInvoice, onVote, onStopPoll, onChecklist }: {
+export function MessageBubble({ path, message, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onReact, onReactionPicker, onLink, onCommand, onBot, onInvoice, onVote, onStopPoll, onChecklist }: {
   path: string; message: Message; onReply: () => void; onEdit: () => void; onDelete: () => void; onForward: () => void;
   onReact: (emoji: string) => void; onReactionPicker: () => void; onLink: (url: string) => void;
+  onCommand?: (command: string) => void
   onBot: (row: number, column: number) => void; onInvoice: (source: InvoiceSource) => void
   onVote: (options: number[]) => void; onStopPoll: () => void
   onChecklist: (task: number, done: boolean) => void
@@ -180,7 +193,7 @@ export function MessageBubble({ path, message, selected, highlighted, onSelect, 
             <input type="checkbox" aria-label={task.text.text} checked={Boolean(task.completion_date)}
               disabled={!checklist.can_mark_tasks_as_done || Boolean(pending)} onChange={(event) => onChecklist(task.id, event.target.checked)} />
             <span><RichText value={task.text} onLink={onLink} path={path} /></span>
-          </div>)}</div> : <MessageContent path={path} content={message.content} onLink={onLink} canSave={message.can_be_saved !== false} />}
+          </div>)}</div> : <MessageContent path={path} content={message.content} onLink={onLink} onCommand={onCommand} canSave={message.can_be_saved !== false} />}
       {message.content['@type'] === 'messageInvoice' ? <button className="button secondary compact" onClick={() => onInvoice({ chat_id: message.chat_id, message_id: message.id })}>查看账单</button> : null}
       {message.reply_markup?.rows?.map((row, index) => <div className="inline-buttons" key={index}>{row.map((button, column) =>
         <button className="button secondary compact" key={column} onClick={() => onBot(index, column)}>{button.text}</button>)}</div>)}

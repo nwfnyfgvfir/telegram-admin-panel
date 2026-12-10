@@ -47,6 +47,7 @@ def diagnostic_error(error: HTTPException) -> str:
             "Telegram 工作进程已退出", "Telegram 工作进程已断开", "Telegram 操作结果尚未确认",
             "无法连接Telegram 工作进程，请在服务恢复后重试",
             "Telegram 工作进程响应超时，请核对操作状态", "内部服务鉴权失败",
+            "登录状态已变化，请按当前步骤继续", "正在结束扫码请求，请稍后重试", "扫码会话退出异常，请重新连接",
         }:
             return message
     return f"请求失败（HTTP {error.status_code}）"
