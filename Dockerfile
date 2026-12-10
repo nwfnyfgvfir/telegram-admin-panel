@@ -2,7 +2,8 @@ FROM condaforge/miniforge3:latest AS build
 
 WORKDIR /app
 COPY environment.yml requirements.txt ./
-RUN conda env create --file environment.yml && conda clean --all --yes
+RUN conda create --yes --file environment.yml --channel conda-forge --override-channels \
+    && conda clean --all --yes
 COPY frontend/package.json frontend/package-lock.json ./frontend/
 RUN conda run --no-capture-output -n telegram-admin-panel npm ci --prefix frontend
 COPY frontend ./frontend
