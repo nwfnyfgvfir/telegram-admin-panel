@@ -34,12 +34,13 @@ export function TelegramLogin({ account, path, connecting, error, onConnect, onS
     'authorizationStateWaitPhoneNumber', 'authorizationStateWaitCode', 'authorizationStateWaitPassword',
     'authorizationStateWaitEmailAddress', 'authorizationStateWaitEmailCode',
   ].includes(auth ?? '')
+  const paused = account.status === 'blocked' || account.status === 'worker_error'
   return <div className="auth-stage">
     <div className="empty-mark"><LockKeyhole size={23} /></div>
-    <h2>{account.status === 'blocked' ? '会话已暂停' : '登录 Telegram'}</h2>
+    <h2>{paused ? '会话已暂停' : '登录 Telegram'}</h2>
     <p>{account.reason || (account.gateway_id ? '先确认账号出口，再完成 Telegram 授权。' : '登录前需要为此账号绑定 Resin 网关。')}</p>
     <Err message={failure || error} />
-    {auth === 'authorizationStateWaitOtherDeviceConfirmation' ? <div className="qr-auth">
+    {account.status === 'authorization' && auth === 'authorizationStateWaitOtherDeviceConfirmation' ? <div className="qr-auth">
       <img key={account.auth?.link} alt="Telegram 登录二维码" src={`/api${path}/auth/qr`} />
       <p>在已登录的 Telegram 客户端中选择「设备」，扫描此二维码。</p>
     </div> : ready && recovery && step === 'password' ? <form className="form" onSubmit={(event) => {

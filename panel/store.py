@@ -77,6 +77,12 @@ class Store:
                     reference TEXT,
                     PRIMARY KEY (account_id, id)
                 );
+                CREATE TABLE IF NOT EXISTS account_cleanup (
+                    account_id TEXT NOT NULL,
+                    worker TEXT NOT NULL CHECK (worker IN ('telegram', 'browser')),
+                    retry_at REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (account_id, worker)
+                );
                 CREATE INDEX IF NOT EXISTS accounts_by_gateway ON accounts(gateway_id);
             """)
         if os.name == "posix":
@@ -247,9 +253,37 @@ class Store:
             )
             db.execute("DELETE FROM operations WHERE account_id = ?", (account_id,))
 
-    def delete_account(self, account_id: str) -> None:
+    def delete_account(self, account_id: str, *, cleanup_workers: bool = False) -> bool:
+        """Remove the record and report whether worker storage still needs cleanup."""
         with self.connection() as db:
-            db.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
+            deleted = db.execute("DELETE FROM accounts WHERE id = ?", (account_id,)).rowcount
+            if deleted and cleanup_workers:
+                db.executemany(
+                    "INSERT INTO account_cleanup (account_id, worker) VALUES (?, ?)",
+                    ((account_id, "telegram"), (account_id, "browser")),
+                )
+            return db.execute("SELECT 1 FROM account_cleanup WHERE account_id = ?", (account_id,)).fetchone() is not None
+
+    def pending_cleanup_count(self) -> int:
+        with self.connection() as db:
+            return db.execute("SELECT count(DISTINCT account_id) FROM account_cleanup").fetchone()[0]
+
+    def due_account_cleanups(self, now: float) -> list[tuple[str, str]]:
+        with self.connection() as db:
+            rows = db.execute(
+                "SELECT account_id, worker FROM account_cleanup WHERE retry_at <= ? "
+                "ORDER BY retry_at, account_id, worker LIMIT 12", (now,),
+            )
+            return [(row["account_id"], row["worker"]) for row in rows]
+
+    def finish_account_cleanup(self, account_id: str, worker: str) -> None:
+        with self.connection() as db:
+            db.execute("DELETE FROM account_cleanup WHERE account_id = ? AND worker = ?", (account_id, worker))
+
+    def defer_account_cleanup(self, account_id: str, worker: str, retry_at: float) -> None:
+        with self.connection() as db:
+            db.execute("UPDATE account_cleanup SET retry_at = ? WHERE account_id = ? AND worker = ?",
+                       (retry_at, account_id, worker))
 
     def put_session(self, token: str, lifetime: int) -> None:
         now = int(time.time())

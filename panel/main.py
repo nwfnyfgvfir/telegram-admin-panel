@@ -5,11 +5,11 @@ import secrets
 import sqlite3
 import time
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
@@ -17,7 +17,7 @@ from panel.config import Settings
 from panel.demo import DemoRuntime, seed
 from panel.drafts import router as draft_router
 from panel.http import (
-    COOKIE, SESSION_TTL, AccountId, AccountPatch, Gateway, GatewayUpdate, Input, Login, NewAccount, session, valid_origin,
+    COOKIE, SESSION_TTL, AccountId, AccountPatch, Gateway, GatewayUpdate, Input, Login, NewAccount, session, sse, valid_origin,
 )
 from panel.message_extras import router as message_extras_router
 from panel.message_tools import router as message_tools_router
@@ -29,6 +29,9 @@ from panel.sticker_tools import router as sticker_router
 from panel.store import LimitReached, Store
 from panel.telegram_api import router as telegram_router
 from panel.web_api import router as web_router, sockets
+
+
+ACCOUNT_CLEANUP_RETRY_SECONDS = 30
 
 
 class Panel:
@@ -51,11 +54,14 @@ class Panel:
         self.page_lock = asyncio.Lock()
         self.draft_locks = tuple(asyncio.Lock() for _ in range(64))
         self.reaper: asyncio.Task | None = None
+        self.account_cleanup: asyncio.Task | None = None
+        self.cleanup_requested = asyncio.Event()
         self.closing = False
 
     async def start(self) -> None:
         if self.settings.mode == "live":
             await self.broker.start(self.settings.broker_bind, self.settings.broker_port)
+            self.account_cleanup = asyncio.create_task(self.clean_removed_accounts())
         await self.pool.start()
         self.push.start()
         self.reaper = asyncio.create_task(self.expire_pages())
@@ -63,15 +69,36 @@ class Panel:
     async def close(self) -> None:
         self.closing = True
         await self.push.close()
-        if self.reaper:
-            self.reaper.cancel()
-            await asyncio.gather(self.reaper, return_exceptions=True)
+        background = [task for task in (self.reaper, self.account_cleanup) if task is not None]
+        for task in background:
+            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
         await asyncio.gather(*(self.close_page(account) for account in list(self.pages)), return_exceptions=True)
         await self.pool.close()
         await self.broker.stop()
         await self.remote.close()
         if self.runtime is not self.remote:
             await self.runtime.close()
+
+    async def clean_removed_accounts(self) -> None:
+        while True:
+            due = self.store.due_account_cleanups(time.time())
+            if due:
+                await asyncio.gather(*(self.clean_account_storage(account, worker) for account, worker in due))
+                continue
+            self.cleanup_requested.clear()
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self.cleanup_requested.wait(), 5)
+
+    async def clean_account_storage(self, account: str, worker: str) -> None:
+        try:
+            removed = await self.remote.remove_storage(account, worker)
+        except (HTTPException, ValueError, KeyError, TypeError):
+            removed = False
+        if removed:
+            self.store.finish_account_cleanup(account, worker)
+        else:
+            self.store.defer_account_cleanup(account, worker, time.time() + ACCOUNT_CLEANUP_RETRY_SECONDS)
 
     async def expire_pages(self) -> None:
         while True:
@@ -225,6 +252,7 @@ async def state(request: Request):
     return {
         "accounts": [panel.account_view(account) for account in panel.store.accounts()],
         "gateways": panel.store.gateways(),
+        "pending_account_cleanups": panel.store.pending_cleanup_count(),
         "limits": {"accounts": panel.settings.max_accounts, "online": panel.settings.max_online,
                    "browsers": panel.settings.max_browsers},
         "queue": len(panel.pool.waiting), "active_browsers": panel.browser_count(),
@@ -323,6 +351,50 @@ async def get_account(request: Request, account: AccountId):
     return {**panel.account_view(record, include_auth=True), "device": device}
 
 
+class DiagnosticsSetting(Input):
+    enabled: bool
+
+
+@api.put("/accounts/{account_id}/diagnostics")
+async def set_account_diagnostics(request: Request, account: AccountId, body: DiagnosticsSetting):
+    panel = request.app.state.panel
+    panel.account(account)
+    panel.pool.set_diagnostics(account, body.enabled)
+    return {"enabled": body.enabled}
+
+
+@api.get("/accounts/{account_id}/diagnostics")
+async def account_diagnostics(request: Request, account: AccountId):
+    panel = request.app.state.panel
+    panel.account(account)
+    log = panel.pool.diagnostics.get(account)
+    if log is None:
+        raise HTTPException(404, "实时日志已关闭")
+    token = request.cookies.get(COOKIE, "")
+    raw_cursor = request.headers.get("last-event-id", "")
+    cursor = int(raw_cursor) if raw_cursor.isdecimal() and len(raw_cursor) < 16 else 0
+
+    async def events():
+        nonlocal cursor
+        while panel.store.session_valid(token):
+            if log.closed:
+                yield sse("diagnostics_closed", {})
+                return
+            signal = log.changed
+            entries = [entry for entry in log.entries if entry["id"] > cursor]
+            if entries:
+                cursor = entries[-1]["id"]
+                yield sse("diagnostics", {"entries": entries}, cursor)
+            else:
+                try:
+                    await asyncio.wait_for(signal.wait(), 10)
+                except TimeoutError:
+                    yield ": heartbeat\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+
 @api.patch("/accounts/{account_id}")
 async def edit_account(request: Request, account: AccountId, body: AccountPatch):
     panel = request.app.state.panel
@@ -350,8 +422,8 @@ async def edit_account(request: Request, account: AccountId, body: AccountPatch)
 @api.post("/accounts/{account_id}/connect")
 async def connect_account(request: Request, account: AccountId):
     panel = request.app.state.panel
-    record = panel.account(account)
     async with panel.pool.lock(account):
+        record = panel.account(account)
         await panel.pool.enqueue(record)
     return panel.account_view(record, include_auth=True)
 
@@ -392,15 +464,16 @@ async def check_route(request: Request, account: AccountId):
 @api.delete("/accounts/{account_id}")
 async def remove_account(request: Request, account: AccountId):
     panel = request.app.state.panel
+    live = panel.settings.mode == "live"
     async with panel.pool.lock(account):
-        panel.account(account)
-        await panel.close_page(account)
-        await panel.pool.stop_locked(account)
-        if panel.settings.mode == "live":
-            await panel.remote.request("DELETE", f"{panel.settings.browser_runtime}/internal/storage/{account}")
-            await panel.remote.request("DELETE", f"{panel.remote.telegram(account)}/storage")
-        panel.store.delete_account(account)
-    return {"deleted": True}
+        async with panel.page_lock:
+            pending = panel.store.delete_account(account, cleanup_workers=live)
+            panel.pages.pop(account, None)
+            panel.pool.set_diagnostics(account, False)
+        await panel.pool.stop_locked(account, defer_worker_stop=live)
+        if pending:
+            panel.cleanup_requested.set()
+    return {"deleted": True, "cleanup_pending": pending}
 
 
 app.include_router(api)

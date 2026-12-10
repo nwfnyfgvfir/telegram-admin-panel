@@ -73,7 +73,7 @@ chmod 600 .env
 
 ```dotenv
 # 预构建 GHCR 镜像地址与版本标签
-PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.2
+PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.3
 
 # 对外访问的 HTTPS 域名（不要加 https://，也不要带路径；如使用非 443 端口写 panel.example.com:8443）
 # 必须与 Nginx 的对外访问地址一致，否则登录和 WebSocket 会因 Origin 校验被拒
@@ -210,8 +210,10 @@ curl https://panel.example.com/api/health
    - 若 Resin 运行在同一台宿主机上，主机地址可填 `host.docker.internal`（需确保 Resin 监听地址允许 Docker 网桥访问，而不仅是 `127.0.0.1`）。
 3. **添加账号并绑定出口**：
    - 在 **「账号管理」** 中添加账号并绑定 Resin 网关。账号创建后即自动持久化固定 UUID 与一套独立设备指纹（可在账号详情查看）。
+   - 确认移除账号后，账号会从列表中消失，代理连接随即关闭。面板在后台清理服务器上的授权库和网页数据，并在账号管理页显示待清理的账号数量。工作进程恢复后，面板会自动重试清理。
 4. **登录 Telegram**：
    - 点击账号右侧 **「打开」**，等待出口租约核对后，用官方客户端扫描二维码，或按提示完成手机号验证码、邮箱和两步验证。
+   - 在 **「Telegram 对话」** 右上角点击 **「开启实时日志」**，可以查看当前账号的出口检测、工作进程连接和授权结果。日志默认关闭，关闭时清空已采集的记录。
    - 需要持续在线接收消息的账号可勾选 **「常驻接收消息」**。
 5. **开启闭页推送（可选）**：
    - 在正式 HTTPS 地址下，点击右上角铃铛图标开启 **「闭页推送」** 并授予浏览器通知权限。关闭页面后仍可接收常驻账号新消息提醒，点击通知可跳转对应账号；订阅随当前 8 小时管理员会话有效。
@@ -237,7 +239,7 @@ conda run -n telegram-admin-panel docker compose ps
 
 | 变量名 | 必填 | 格式与校验要求 | 说明与注意事项 |
 | --- | --- | --- | --- |
-| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.2` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
+| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.3` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
 | `PANEL_DOMAIN` | 是 | 对外 HTTPS 主机名（如 `panel.example.com` 或 `panel.example.com:8443`） | 生成 `PANEL_PUBLIC_ORIGIN=https://<PANEL_DOMAIN>` 用于 Origin 校验与 Web Push。必须与外部 Nginx 对外地址一致，**不要**加 `https://` 或路径 |
 | `PANEL_BIND` | 否 | `<IP>:<端口>`（默认 `127.0.0.1:8000`） | `panel` 容器映射到宿主机的监听地址。默认仅监听本机回环供本机 Nginx 反代；如端口冲突可改为 `127.0.0.1:8080` |
 | `PANEL_ADMIN_USERNAME` | 否 | 字符串（默认 `admin`） | 面板管理员登录用户名 |
@@ -260,12 +262,12 @@ conda run -n telegram-admin-panel docker compose ps
 ### 发布新版本镜像
 
 ```bash
-git tag v0.1.2
-git push origin v0.1.2
+git tag v0.1.3
+git push origin v0.1.3
 ```
 
 推送后工作流会自动生成并推送以下标签：
-- 稳定语义化版本（如 `v0.1.2`）：同时推送 `v0.1.2`、`0.1.2`、`0.1` 与 `latest`；
+- 稳定语义化版本（如 `v0.1.3`）：同时推送 `v0.1.3`、`0.1.3`、`0.1` 与 `latest`；
 - 预发布版本（如 `v0.1.0-rc.1`）：推送 `v0.1.0-rc.1` 与 `0.1.0-rc.1`（不覆盖 `latest`）；
 - 也可在 GitHub 仓库的 **Actions → Publish Docker image to GHCR** 页面点击 **Run workflow** 手动触发构建（生成 `sha-<commit>` 标签）。
 
@@ -326,8 +328,10 @@ docker compose start panel telegram browser
   手动填写的密钥格式或长度不对（例如漏了末尾 `=`、包含 `+`/`/` 或多余空格）。请留空让容器自动生成，或使用上文命令重新生成。
 - **启动报 `Set a 12+ character administrator password`**：
   `.env` 中的 `PANEL_ADMIN_PASSWORD` 少于 12 个字符。
-- **提示「出口阻断」或无法连接 Telegram / 网页**：
+- **提示「出口阻断」**：
   检查 Resin 网关配置与健康节点；若 Resin 在宿主机，确认填写了 `host.docker.internal` 且 Resin 监听地址允许来自 Docker 网桥的连接。
+- **提示「会话服务异常」或无法连接工作进程**：
+  用 `docker compose ps` 检查容器状态，并用 `docker compose logs --tail=80 telegram browser` 查看工作进程的启动日志。
 - **隔离浏览器无法启动**：
   检查 Linux 宿主机是否允许容器使用非特权用户命名空间（部分 Ubuntu 24.04 默认启用 `kernel.apparmor_restrict_unprivileged_userns=1` 可能拦截 Chromium 沙箱），并查看 `docker compose logs browser`。
 

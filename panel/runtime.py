@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from panel.config import Settings
 from panel.device import tdlib_device
+from panel.diagnostics import AUTH_STATES, AccountDiagnostics, diagnostic_error
 from panel.media import MediaEdit
 from panel.resin import Broker, RouteUnavailable
 from panel.store import Store
@@ -54,6 +55,12 @@ class RemoteRuntime:
 
     async def stop(self, account_id: str) -> None:
         await self.request("DELETE", self.telegram(account_id))
+
+    async def remove_storage(self, account_id: str, worker: str) -> bool:
+        endpoint = (f"{self.telegram(account_id)}/storage" if worker == "telegram"
+                    else f"{self.settings.browser_runtime.rstrip('/')}/internal/storage/{account_id}")
+        result = await self.request("DELETE", endpoint)
+        return isinstance(result, dict) and result.get("removed") is True
 
     async def states(self) -> dict:
         return await self.request("GET", self.telegram())
@@ -107,7 +114,8 @@ class AccountPool:
         self.settings = settings
         self.active: dict[str, dict] = {}
         self.waiting: OrderedDict[str, None] = OrderedDict()
-        self.failures: dict[str, str] = {}
+        self.failures: dict[str, tuple[str, str]] = {}
+        self.diagnostics: dict[str, AccountDiagnostics] = {}
         self.retries: dict[str, float] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.allocator = asyncio.Lock()
@@ -120,6 +128,35 @@ class AccountPool:
 
     def lock(self, account: str) -> asyncio.Lock:
         return self.locks.setdefault(account, asyncio.Lock())
+
+    def record_diagnostic(self, account: str, level: str, message: str) -> None:
+        if log := self.diagnostics.get(account):
+            log.add(level, message)
+
+    def set_diagnostics(self, account: str, enabled: bool) -> None:
+        if enabled:
+            if account not in self.diagnostics:
+                self.diagnostics[account] = AccountDiagnostics()
+                self.record_diagnostic(account, "info", "实时日志已开启")
+                status = self.snapshot(account)["status"]
+                if status == "worker_error":
+                    self.record_diagnostic(account, "error", "上次连接在 Telegram 工作进程阶段失败")
+                elif status == "blocked":
+                    self.record_diagnostic(account, "error", "上次连接在 Resin 出口检测阶段失败")
+        elif log := self.diagnostics.pop(account, None):
+            log.close()
+
+    def record_runtime_state(self, account: str, previous: dict | None, current: dict) -> None:
+        if account not in self.diagnostics:
+            return
+        prior = previous or {}
+        auth = (current.get("auth") or {}).get("@type")
+        if auth in AUTH_STATES and auth != (prior.get("auth") or {}).get("@type"):
+            self.record_diagnostic(account, "info", AUTH_STATES[auth])
+        if current.get("connection") == "connectionStateReady" and prior.get("connection") != "connectionStateReady":
+            self.record_diagnostic(account, "info", "Telegram 网络已连接")
+        if current.get("failure") and current.get("failure") != prior.get("failure"):
+            self.record_diagnostic(account, "error", "TDLib 工作进程报告异常")
 
     async def start(self) -> None:
         self.monitor_task = asyncio.create_task(self.monitor())
@@ -137,6 +174,8 @@ class AccountPool:
             self.active[account_id]["touched"] = time.monotonic()
             return self.snapshot(account_id)
         async with self.allocator:
+            if account_id not in self.waiting:
+                self.record_diagnostic(account_id, "info", "已加入会话连接队列")
             self.waiting.setdefault(account_id, None)
             self.failures.pop(account_id, None)
             self.retries.pop(account_id, None)
@@ -167,15 +206,25 @@ class AccountPool:
                     if not gateway:
                         raise RouteUnavailable("请先为账号绑定 Resin")
                     route = self.broker.bind(account_id, gateway)
+                    self.record_diagnostic(account_id, "info", "正在检查账号的 SOCKS5 出口")
                     await route.probe()
+                    self.record_diagnostic(account_id, "info", "SOCKS5 出口检测通过")
+                self.record_diagnostic(account_id, "info", "正在连接 Telegram 工作进程")
                 response = await self.runtime.start(
                     account_id, self.store.account_key(account_id, "tdlib"), self.store.account_key(account_id, "socks"), device,
                 )
                 self.active[account_id]["state"] = response
+                self.record_diagnostic(account_id, "info", "Telegram 工作进程已响应")
+                self.record_runtime_state(account_id, None, response)
                 self.retries.pop(account_id, None)
             except (HTTPException, RouteUnavailable) as error:
                 self.active.pop(account_id, None)
-                self.failures[account_id] = str(error.detail if isinstance(error, HTTPException) else error)
+                if isinstance(error, HTTPException):
+                    self.failures[account_id] = ("worker_error", str(error.detail))
+                    self.record_diagnostic(account_id, "error", f"启动会话失败 · {diagnostic_error(error)}")
+                else:
+                    self.failures[account_id] = ("blocked", str(error))
+                    self.record_diagnostic(account_id, "error", f"出口检测失败 · {error}")
                 self.retries[account_id] = time.monotonic() + 30
                 await self.broker.remove(account_id)
                 self.fill()
@@ -187,12 +236,15 @@ class AccountPool:
         view = entry["state"] if entry else None
         route = self.broker.routes.get(account_id)
         egress = route.snapshot() if route else None
+        failure_status, failure_reason = self.failures.get(account_id, ("offline", None))
         if entry is None:
-            status = "queued" if account_id in self.waiting else "blocked" if account_id in self.failures else "offline"
+            status = "queued" if account_id in self.waiting else failure_status
         elif view is None:
             status = "connecting"
-        elif (egress and egress["status"] == "blocked") or view.get("failure"):
+        elif egress and egress["status"] == "blocked":
             status = "blocked"
+        elif view.get("failure"):
+            status = "worker_error"
         elif view["auth"]["@type"] != "authorizationStateReady":
             status = "authorization"
         elif view["connection"] == "connectionStateReady":
@@ -203,8 +255,9 @@ class AccountPool:
             "status": status,
             "auth": view["auth"] if view else None,
             "egress": egress,
-            "reason": (egress or {}).get("reason") or (view or {}).get("failure") or self.failures.get(account_id),
+            "reason": (egress or {}).get("reason") or (view or {}).get("failure") or failure_reason,
             "flood_until": (view or {}).get("flood_until"),
+            "diagnostics_enabled": account_id in self.diagnostics,
         }
 
     def describe_device(self, account_id: str) -> dict | None:
@@ -251,15 +304,15 @@ class AccountPool:
         async with self.lock(account_id):
             await self.stop_locked(account_id)
 
-    async def stop_locked(self, account_id: str) -> None:
+    async def stop_locked(self, account_id: str, *, defer_worker_stop: bool = False) -> None:
         self.waiting.pop(account_id, None)
         self.failures.pop(account_id, None)
         self.retries.pop(account_id, None)
         self.browser_accounts.discard(account_id)
         await self.broker.remove(account_id)
         if account_id in self.active:
-            # Hold the slot until the runtime confirms that its database was closed.
-            await self.runtime.stop(account_id)
+            if not defer_worker_stop:
+                await self.runtime.stop(account_id)
             self.active.pop(account_id, None)
         self.fill()
         self.changed.set()
@@ -282,6 +335,7 @@ class AccountPool:
                 continue
             state = states[account]
             entry["state"] = state
+            self.record_runtime_state(account, prior, state)
             if state["user"] and entry.get("remembered_user") != state["user"]:
                 try:
                     self.store.remember_user(account, state["user"])
@@ -296,7 +350,7 @@ class AccountPool:
                 except HTTPException:
                     continue
                 if reason:
-                    self.failures[account] = reason
+                    self.failures[account] = ("worker_error", reason)
                     self.retries[account] = time.monotonic() + 30
             elif prior and prior["user"] and not state["user"]:
                 self.store.clear_user(account)

@@ -125,7 +125,7 @@ tbody tr:hover { background: #f9fbf8; }
 .pill > i { width: 6px; height: 6px; background: currentColor; border-radius: 50%; }
 .status-online { color: #276341; background: #e6f3e7; }
 .status-connecting, .status-queued, .status-authorization { color: #805f20; background: #fbf1d8; }
-.status-blocked { color: #964339; background: #faebe8; }
+.status-blocked, .status-worker_error { color: #964339; background: #faebe8; }
 .resident { display: inline-flex; margin-left: 5px; color: #658b71; }
 .exit-value { display: inline-flex; align-items: center; gap: 3px; color: #37684e; border: 1px solid #e0ece3; padding: 4px 6px; border-radius: 6px; background: #f4f9f3; white-space: nowrap; }
 .exit-stale { color: #8b6429; background: #f9f1df; border-color: #f0e4c8; }
@@ -192,6 +192,14 @@ tbody tr:hover { background: #f9fbf8; }
 .sign-in-card h1 { font-size: 28px; }.sign-in-card p { color: var(--muted); margin: 8px 0 20px; font-size: 13px; }
 
 .chat-title { margin-bottom: 16px; }
+.chat-title-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.connection-log { margin-bottom: 12px; background: #f7faf6; }
+.connection-log-header { display: flex; align-items: center; gap: 12px; padding: 8px 13px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.connection-log-header small, .connection-log time { color: var(--muted); }
+.connection-log ol { max-height: 142px; min-height: 25px; overflow-y: auto; margin: 0; padding: 5px 13px; list-style: none; }
+.connection-log li { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px; padding: 3px 0; font-size: 12px; overflow-wrap: anywhere; }
+.connection-log time { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.connection-log-error { color: #964339; }
 .chat-shell { display: grid; grid-template-columns: minmax(260px, 29%) minmax(0, 1fr); height: max(520px, calc(100dvh - 201px)); overflow: hidden; }
 .chat-list, .chat-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .chat-list { border-right: 1px solid var(--line); }

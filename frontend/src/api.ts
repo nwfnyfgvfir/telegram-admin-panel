@@ -34,7 +34,7 @@ export function errorText(error: unknown) {
 }
 
 export type Session = { authenticated: boolean; demo: boolean; username: string | null }
-export type Status = 'offline' | 'online' | 'queued' | 'connecting' | 'authorization' | 'blocked'
+export type Status = 'offline' | 'online' | 'queued' | 'connecting' | 'authorization' | 'blocked' | 'worker_error'
 export type Egress = { status: string; ip: string | null; checked_at: number | null; reason: string | null }
 export type Authorization = {
   '@type': string
@@ -55,6 +55,7 @@ export type Account = {
   created_at: number
   pinned: boolean
   status: Status
+  diagnostics_enabled: boolean
   auth?: Authorization | null
   egress: Egress | null
   reason?: string | null
@@ -75,6 +76,7 @@ export type Gateway = { id: string; name: string; host: string; port: number; pl
 export type Workspace = {
   accounts: Account[]
   gateways: Gateway[]
+  pending_account_cleanups: number
   limits: { accounts: number; online: number; browsers: number }
   queue: number
   active_browsers: number

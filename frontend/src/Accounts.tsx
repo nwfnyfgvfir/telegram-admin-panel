@@ -44,7 +44,10 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
   const pinned = data.accounts.filter((account) => account.pinned).length
   return <>
     <section className="page-title">
-      <div><h1>账号管理</h1><p>查看会话状态、常驻设置和 Resin 出口。</p></div>
+      <div>
+        <h1>账号管理</h1><p>查看会话状态、常驻设置和 Resin 出口。</p>
+        {data.pending_account_cleanups > 0 ? <p role="status">有 {data.pending_account_cleanups} 个已移除账号的服务器数据待清理。</p> : null}
+      </div>
       <button className="button primary" onClick={onNew}><Plus size={18} />添加账号</button>
     </section>
     <div className="metrics">
@@ -62,6 +65,7 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
           <select aria-label="筛选账号状态" value={status} onChange={(e) => { setStatus(e.target.value); setPage(0) }}>
             <option value="">全部状态</option><option value="online">在线</option><option value="offline">离线</option>
             <option value="authorization">待登录</option><option value="connecting">连接中</option><option value="queued">排队中</option><option value="blocked">出口阻断</option>
+            <option value="worker_error">会话服务异常</option>
           </select>
         </div>
       </div>
@@ -220,10 +224,10 @@ export function AccountEditor({ account, gateways, onClose, onSaved, notify }: {
     setBusy('delete')
     setError('')
     try {
-      await api(`/accounts/${account.id}`, { method: 'DELETE' })
+      const result = await api<{ deleted: boolean; cleanup_pending: boolean }>(`/accounts/${account.id}`, { method: 'DELETE' })
       onSaved()
       onClose()
-      notify('本地账号记录已移除')
+      notify(result.cleanup_pending ? '账号已移除，授权库和网页数据将在后台清理' : '账号已移除')
     } catch (error) { setError(errorText(error)) }
     finally { setBusy('') }
   }
@@ -241,7 +245,7 @@ export function AccountEditor({ account, gateways, onClose, onSaved, notify }: {
         </div>
       </> : null}
       <Err message={error} />
-      {confirmDelete ? <div className="confirm-box"><p>移除账号会删除此服务器上的授权库和网页数据。</p>
+      {confirmDelete ? <div className="confirm-box"><p>账号会从面板移除，服务器上的授权库和网页数据将在后台清理。</p>
         <button type="button" className="button danger" disabled={!!busy} onClick={() => void remove()}>确认移除</button>
         <button type="button" className="button secondary" onClick={() => setConfirmDelete(false)}>保留账号</button>
       </div> : null}

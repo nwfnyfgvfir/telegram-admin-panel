@@ -120,6 +120,7 @@ class PageSession:
                                                f"{account}:{body.telegram_user_id}:{body.bot_user_id}:{self.origin}")
         self.close_lock = asyncio.Lock()
         self.closed = False
+        self.cleanup_complete = False
 
     def storage_state(self) -> dict | None:
         try:
@@ -560,9 +561,10 @@ class PageSession:
 
     async def close(self) -> None:
         async with self.close_lock:
-            if not self.closed:
+            if not self.cleanup_complete:
                 self.closed = True
                 await self._close()
+                self.cleanup_complete = True
 
     async def _close(self) -> None:
         for task in (self.launch_task, self.frames_task, self.notice_task):
@@ -631,9 +633,10 @@ async def open_page(request: Request, account_id: uuid.UUID, page_id: uuid.UUID,
     state = request.app.state
     async with state.lock:
         pages = state.pages
-        previous = pages.pop(str(account_id), None)
+        previous = pages.get(str(account_id))
         if previous:
             await previous.close()
+            pages.pop(str(account_id), None)
         if len(pages) >= int(os.environ.get("PANEL_MAX_BROWSERS", "4")):
             raise HTTPException(429, "隔离浏览器容量已满")
         try:
@@ -663,7 +666,7 @@ async def remove_storage(request: Request, account_id: uuid.UUID):
         if session := state.pages.get(account):
             await session.close()
             state.pages.pop(account, None)
-        for suffix in (".state", ".mini.sqlite3", ".mini.sqlite3-journal"):
+        for suffix in (".state", ".tmp", ".mini.sqlite3", ".mini.sqlite3-journal", ".mini.sqlite3-wal", ".mini.sqlite3-shm"):
             (state.directory / f"{account}{suffix}").unlink(missing_ok=True)
     return {"removed": True}
 
@@ -685,7 +688,7 @@ async def stream(socket: WebSocket, account_id: uuid.UUID, page_id: uuid.UUID):
     except (WebSocketDisconnect, OSError, asyncio.CancelledError):
         pass
     finally:
-        if socket.app.state.pages.get(str(account_id)) is session:
+        if session.cleanup_complete and socket.app.state.pages.get(str(account_id)) is session:
             socket.app.state.pages.pop(str(account_id))
 
 

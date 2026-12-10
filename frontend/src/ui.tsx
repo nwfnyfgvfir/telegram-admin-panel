@@ -4,7 +4,7 @@ import type { Egress, Status } from './api'
 
 const STATUS: Record<Status, string> = {
   online: '在线', offline: '离线', queued: '排队中',
-  connecting: '连接中', authorization: '待登录', blocked: '出口阻断',
+  connecting: '连接中', authorization: '待登录', blocked: '出口阻断', worker_error: '会话服务异常',
 }
 
 export function StatusPill({ status }: { status: Status }) {

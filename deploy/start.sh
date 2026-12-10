@@ -25,13 +25,13 @@ table inet chat_workspace {
   chain input {
     type filter hook input priority 0; policy drop;
     ct state established,related accept
-    ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp accept
+    ip saddr 127.0.0.1 ip daddr 127.0.0.1 meta l4proto tcp accept
     ip saddr 172.31.149.2 tcp dport $port accept
   }
   chain output {
     type filter hook output priority 0; policy drop;
     ct state established,related accept
-    ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp accept
+    ip saddr 127.0.0.1 ip daddr 127.0.0.1 meta l4proto tcp accept
     ip daddr 172.31.149.2 tcp dport 1080 accept
   }
 }

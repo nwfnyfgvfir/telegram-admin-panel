@@ -1,9 +1,10 @@
 import { useCallback, useDeferredValue, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
-import { Archive, ArrowLeft, ArrowUpRight, ChartNoAxesColumn, Clock3, Ellipsis, Globe2, ImagePlus, ListChecks, MessageCircle, Paperclip, Plus, Search, Send, Settings2, Smile, X } from 'lucide-react'
+import { Archive, ArrowLeft, ArrowUpRight, ChartNoAxesColumn, Clock3, Ellipsis, Globe2, ImagePlus, ListChecks, MessageCircle, Paperclip, Plus, Search, Send, Settings2, Smile, Terminal, X } from 'lucide-react'
 import { api, errorText, patch, post, type Account, type Chat, type Content, type FormattedText, type InvoiceSource, type Message, type Notify, type SponsoredMessage, type WebPage, type Workspace } from './api'
 import { AccountTools, BrowserWindow, InvoiceWindow, MiniAppForm, PollForm, StoryForm } from './ChatTools'
 import { canEditCaption, contentText, MessageBubble, RichText, SponsoredCard } from './ChatMessage'
 import { CloudDraft, draftPath, findDraft, useCloudDraft } from './CloudDraft'
+import { ConnectionLog } from './ConnectionLog'
 import { MessageContentForm, ReactionPicker } from './MessageExtras'
 import { MessageInfo } from './MessageTools'
 import { ImageCrop, uploadAttachment, VoiceButton } from './MediaTools'
@@ -40,6 +41,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const path = `/accounts/${account.id}`
   const [state, setState] = useState<Account>(account)
   const [connecting, setConnecting] = useState(false)
+  const [changingDiagnostics, setChangingDiagnostics] = useState(false)
   const [connectError, setConnectError] = useState('')
   const [chats, setChats] = useState<Chat[]>([])
   const [chat, setChat] = useState<Chat | null>(null)
@@ -108,7 +110,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const chatId = chat?.id
   const query = useDeferredValue(chatSearch)
   const phrase = useDeferredValue(searchText)
-  const connected = state.auth?.['@type'] === 'authorizationStateReady' && state.status !== 'blocked'
+  const connected = state.auth?.['@type'] === 'authorizationStateReady' && state.status !== 'blocked' && state.status !== 'worker_error'
   const cloud = useCloudDraft(draftEntries, connected && chatId ? draftPath(path, chatId, topicId) : null)
   const draft = editing?.text ?? cloud.view.value.text
   const format = editing?.format ?? cloud.view.value.format
@@ -117,6 +119,20 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const draftUnavailable = !cloud.view.loaded || cloud.view.unsupported
   const channel = chat?.type.is_channel ?? false
   const lastId = history[0]?.id
+
+  const closeDiagnostics = useCallback(() => {
+    setState((prior) => ({ ...prior, diagnostics_enabled: false }))
+  }, [])
+  async function toggleDiagnostics() {
+    setChangingDiagnostics(true)
+    try {
+      const { enabled } = await api<{ enabled: boolean }>(`${path}/diagnostics`, {
+        method: 'PUT', body: JSON.stringify({ enabled: !state.diagnostics_enabled }),
+      })
+      setState((prior) => ({ ...prior, diagnostics_enabled: enabled }))
+    } catch (error) { notify(errorText(error), 'error') }
+    finally { setChangingDiagnostics(false) }
+  }
 
   const connect = useCallback(async () => {
     if (connectionPending.current) return
@@ -507,7 +523,14 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const flooded = (state.flood_until ?? 0) > Date.now() / 1000
   return <>
     <section className="page-title chat-title"><div><h1>Telegram 对话</h1><p>切换账号，在当前 Resin 出口下收发消息。</p></div>
-      <button className="button secondary" onClick={onAccountSettings}><Settings2 size={17} />账号设置</button></section>
+      <div className="chat-title-actions">
+        <button className="button secondary" aria-pressed={state.diagnostics_enabled} disabled={changingDiagnostics} onClick={() => void toggleDiagnostics()}>
+          <Terminal size={16} />{state.diagnostics_enabled ? '关闭实时日志' : '开启实时日志'}
+        </button>
+        <button className="button secondary" onClick={onAccountSettings}><Settings2 size={17} />账号设置</button>
+      </div>
+    </section>
+    {state.diagnostics_enabled ? <ConnectionLog path={path} onClosed={closeDiagnostics} /> : null}
     <section className={`chat-shell panel ${mobileChat ? 'mobile-open' : ''}`}>
       <aside className="chat-list">
         <div className="chat-identity"><Avatar name={account.name} /><div><label htmlFor="chat-account">当前账号</label>

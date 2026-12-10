@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import Field
 
 from panel.actions import ACTIONS
+from panel.diagnostics import diagnostic_error
 from panel.http import COOKIE, AccountId, Input, safe_json, sse, stream_response
 from panel.media import MediaEdit
 from panel.uploads import file_response
@@ -65,9 +66,28 @@ class AuthStep(Input):
     hint: str = Field(default="", max_length=100)
 
 
+AUTH_ACTION_NAMES = {
+    "phone": "提交手机号", "code": "提交验证码", "password": "提交两步验证密码", "email": "提交登录邮箱",
+    "email_code": "提交邮箱验证码", "qr": "申请登录二维码", "resend": "重新获取验证码",
+    "recover_request": "申请密码恢复", "recover": "恢复登录", "logout": "退出 Telegram 会话",
+}
+
+
 @router.post("/accounts/{account_id}/auth")
 async def authorize(request: Request, account: AccountId, body: AuthStep):
     panel = request.app.state.panel
+    action = AUTH_ACTION_NAMES[body.step]
+    panel.pool.record_diagnostic(account, "info", f"开始{action}")
+    try:
+        result = await apply_authorization(panel, account, body)
+    except HTTPException as error:
+        panel.pool.record_diagnostic(account, "error", f"{action}失败 · {diagnostic_error(error)}")
+        raise
+    panel.pool.record_diagnostic(account, "info", f"{action}请求已处理")
+    return result
+
+
+async def apply_authorization(panel, account: str, body: AuthStep):
     commands = {
         "phone": lambda: td("setAuthenticationPhoneNumber", phone_number=body.value.strip()),
         "code": lambda: td("checkAuthenticationCode", code=body.value.strip()),
@@ -119,7 +139,7 @@ async def account_events(request: Request, account: AccountId, after: int = 0):
         nonlocal cursor
         view = None
         yield "retry: 2000\n\n"
-        while panel.store.session_valid(token) and not await request.is_disconnected():
+        while panel.store.session_valid(token) and panel.store.account(account) and not await request.is_disconnected():
             entry = panel.pool.active.get(account)
             next_view = panel.pool.snapshot(account)
             if next_view != view:

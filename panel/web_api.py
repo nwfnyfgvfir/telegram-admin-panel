@@ -333,7 +333,7 @@ async def browser_socket(socket: WebSocket, account_id: uuid.UUID, page_id: uuid
             async def copy_to_browser():
                 while True:
                     value = await socket.receive_text()
-                    if not panel.store.session_valid(token):
+                    if panel.pages.get(account) is not page or not panel.store.session_valid(token):
                         return
                     if len(value.encode()) > 16384:
                         continue
@@ -346,6 +346,8 @@ async def browser_socket(socket: WebSocket, account_id: uuid.UUID, page_id: uuid
 
             async def copy_to_panel():
                 async for value in upstream:
+                    if panel.pages.get(account) is not page:
+                        return
                     if isinstance(value, str):
                         obj = json.loads(value)
                         if obj.get("type") == "mini_rpc" and isinstance(obj.get("id"), str):
@@ -364,7 +366,7 @@ async def browser_socket(socket: WebSocket, account_id: uuid.UUID, page_id: uuid
                         await socket.send_json(obj)
 
             async def lifetime():
-                while panel.store.session_valid(token):
+                while panel.pages.get(account) is page and panel.store.session_valid(token):
                     await asyncio.sleep(10)
 
             tasks = [asyncio.create_task(copy_to_browser()), asyncio.create_task(copy_to_panel()), asyncio.create_task(lifetime())]
