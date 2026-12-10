@@ -184,13 +184,14 @@ function PollBubble({ poll, path, onLink, onVote }: {
   </div>
 }
 
-export function MessageBubble({ path, message, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onPin, onReact, onReactionPicker, onLink, onCommand, onBot, onInvoice, onVote, onStopPoll, onChecklist }: {
+export function MessageBubble({ path, message, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onPin, onReact, onReactionPicker, onLink, onCommand, onBot, onInvoice, onVote, onStopPoll, onChecklist, replyPreview, onQuotedReply }: {
   path: string; message: Message; onReply: () => void; onEdit: () => void; onDelete: () => void; onForward: () => void;
   onReact: (emoji: string) => void; onReactionPicker: () => void; onLink: (url: string) => void;
   onCommand?: (command: string) => void; onPin?: () => void
   onBot: (row: number, column: number) => void; onInvoice: (source: InvoiceSource) => void
   onVote: (options: number[]) => void; onStopPoll: () => void
   onChecklist: (task: number, done: boolean) => void
+  replyPreview?: string; onQuotedReply?: () => void
   selected?: boolean; highlighted?: boolean; onSelect: () => void; onInfo: () => void
 }) {
   const pending = message.sending_state?.['@type']
@@ -206,7 +207,8 @@ export function MessageBubble({ path, message, selected, highlighted, onSelect, 
     }}>
     {selected !== undefined ? <input type="checkbox" aria-label="选择消息" checked={selected} onChange={onSelect} /> : null}
     <div className="bubble">
-      {message.reply_to?.message_id ? <blockquote>{message.reply_to.quote?.text?.text ?? `回复消息 ${message.reply_to.message_id}`}</blockquote> : null}
+      {onQuotedReply ? <button type="button" className="quoted-message" onClick={onQuotedReply}>
+        {message.reply_to?.quote?.text?.text || replyPreview || '查看原消息'}</button> : null}
       {message.content.poll ? <PollBubble poll={message.content.poll} path={path} onLink={onLink} onVote={onVote} />
         : checklist ? <div className="message-checklist"><strong><RichText value={checklist.title} onLink={onLink} path={path} /></strong>
           {checklist.tasks.map((task) => <div className="checklist-task" key={task.id}>

@@ -49,6 +49,7 @@ export type Account = {
   name: string
   grouping: string
   gateway_id: string | null
+  proxy_node_id?: string | null
   telegram_id: string | null
   telegram_name: string | null
   username: string | null
@@ -73,10 +74,13 @@ export type AccountDetail = Account & {
   } | null
 }
 export type Gateway = { id: string; name: string; host: string; port: number; platform: string }
+export type ProxyCheck = Egress & { latency_ms: number | null }
+export type ProxyNode = { id: string; name: string; protocol: string; host: string; port: number; check: ProxyCheck | null }
 export type Workspace = {
   version: string
   accounts: Account[]
   gateways: Gateway[]
+  proxy_nodes?: ProxyNode[]
   pending_account_cleanups: number
   limits: { accounts: number; online: number; browsers: number }
   queue: number
@@ -123,9 +127,9 @@ export type Message = {
   scheduling_state?: { '@type': string; send_date?: number }
   content: Content
   topic_id?: { '@type': string; forum_topic_id?: number }
-  reply_to?: { message_id?: number; quote?: { text?: FormattedText } }
+  reply_to?: { chat_id?: number; message_id?: number; quote?: { text?: FormattedText } }
   interaction_info?: { reactions?: { reactions?: { type: { '@type'?: string; emoji?: string }; total_count: number; is_chosen: boolean }[] } }
-  reply_markup?: { rows?: { text: string; type: { '@type': string } }[][] }
+  reply_markup?: { rows?: { text: string; type: { '@type': string; url?: string } }[][] }
 }
 export type Chat = {
   id: number

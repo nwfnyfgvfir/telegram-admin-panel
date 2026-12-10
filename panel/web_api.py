@@ -38,7 +38,7 @@ def checked_url(value, secure: bool = True) -> str:
 async def require_browser(panel, account: str) -> None:
     await panel.pool.require(account)
     if panel.settings.mode == "demo":
-        raise HTTPException(409, "需要真实账号和 Resin 出口才能打开网页")
+        raise HTTPException(409, "需要真实账号和代理出口才能打开网页")
 
 
 async def launch(panel, account: str, url: str, kind: str, **metadata) -> dict:

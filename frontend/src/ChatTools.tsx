@@ -3,8 +3,9 @@ import { ArrowUpRight, Check, Download, Globe2, ImagePlus, LoaderCircle, Radio }
 import { api, errorText, post, type Action, type ActionField, type Chat, type FormattedText, type InvoiceSource, type Message, type Notify, type Photo, type TdFile, type WebPage } from './api'
 import { uploadAttachment } from './MediaTools'
 import { ContactImport } from './ContactImport'
+import { choiceEndpoint, EntityPicker, type Choice, type ChoiceKind } from './EntityPicker'
 import { MiniAppScanner } from './MiniAppScanner'
-import { Empty, Err, Modal } from './ui'
+import { browserLink, Empty, Err, Modal } from './ui'
 
 const PRIVACY_LABELS: Record<string, string> = {
   userPrivacySettingShowPhoneNumber: '手机号码', userPrivacySettingShowStatus: '最后上线时间',
@@ -14,8 +15,7 @@ const PRIVACY_LABELS: Record<string, string> = {
   userPrivacySettingShowBio: '简介', userPrivacySettingShowBirthdate: '生日',
 }
 
-function ActionInput({ field, telegramId }: { field: ActionField; telegramId: string | null }) {
-  const initial = field.name === 'user_id' && telegramId ? telegramId : field.default
+function ActionInput({ field, initial = field.default }: { field: ActionField; initial?: string | number | boolean | null }) {
   if (field.kind === 'boolean') return <label className="check-line"><input type="checkbox" name={field.name} defaultChecked={Boolean(initial)} />{field.label}</label>
   if (field.kind === 'select') return <label>{field.label}<select name={field.name} defaultValue={String(initial ?? '')}>
     {field.choices.map((choice) => <option key={choice} value={choice}>{PRIVACY_LABELS[choice] ?? choice}</option>)}</select></label>
@@ -25,13 +25,59 @@ function ActionInput({ field, telegramId }: { field: ActionField; telegramId: st
     defaultValue={String(initial ?? '')} required={!field.optional && initial === null} /></label>
 }
 
+const ENTITY_FIELDS: Record<string, [ChoiceKind, string]> = {
+  user_id: ['users', '用户'], user_ids: ['people', '群组成员'], bot_user_id: ['inline-bots', '内联机器人'],
+  included_chat_ids: ['chats', '包含的对话'], chat_folder_id: ['folders', '聊天文件夹'],
+  session_id: ['sessions', '登录设备'], website_id: ['websites', '授权网站'], forum_topic_id: ['topics', '群组话题'],
+  message_id: ['messages', '消息'], story_id: ['stories', '故事'], story_ids: ['stories', '故事'],
+  story_album_id: ['story-albums', '故事相册'], story_album_ids: ['story-albums', '故事相册'],
+  restricted_users: ['users', '不允许的用户'], allowed_users: ['users', '允许的用户'],
+  restricted_groups: ['groups', '不允许的群组'], allowed_groups: ['groups', '允许的群组'],
+}
+const USER_CONTEXT: Record<string, [ChoiceKind, string]> = {
+  new_secret: ['people', '联系人'], delete_contact: ['contacts', '联系人'], unblock: ['blocked', '已屏蔽用户'],
+  get_member: ['members', '群成员'], promote: ['members', '群成员'], ban_member: ['members', '群成员'],
+  demote: ['admins', '管理员'], review_request: ['requests', '入群申请人'],
+}
+const LIST_ACTIONS: Record<string, [ChoiceKind, string]> = {
+  contacts: ['contacts', '联系人'], blocked: ['blocked', '黑名单'], sessions: ['sessions', '登录设备'],
+  connected_websites: ['websites', '授权网站'], chat_admins: ['admins', '管理员'], join_requests: ['requests', '入群申请人'],
+  forums: ['topics', '群组话题'], stories: ['stories', '故事'], story_albums: ['story-albums', '故事相册'],
+}
+const LIST_SHORTCUTS: Record<string, string[]> = {
+  contacts: ['new_direct', 'new_secret', 'delete_contact'], blocked: ['unblock'],
+  sessions: ['terminate'], connected_websites: ['disconnect_website'], chat_admins: ['demote'], join_requests: ['review_request'],
+  forums: ['rename_topic', 'close_topic', 'pin_topic', 'delete_topic'], stories: ['open_story', 'reaction_story'],
+  story_albums: ['album_story_order'],
+}
+
+function entitySpec(action: string, field: string): [ChoiceKind, string] | undefined {
+  if (action === 'public_chat' && field === 'username') return ['public', '公开对话']
+  if (action === 'confirm_session' && field === 'session_id') return ['unconfirmed-sessions', '待确认设备']
+  if (action === 'album_story_order' && field === 'story_ids') return ['album-stories', '相册内故事']
+  return field === 'user_id' && USER_CONTEXT[action] ? USER_CONTEXT[action] : ENTITY_FIELDS[field]
+}
+
+type FolderDefaults = {
+  name: { text: { text: string } }; include_groups?: boolean; include_channels?: boolean; included_chat_ids?: number[]
+}
+type InlineResult = {
+  id: string; title?: string; description?: string; url?: string
+  photo?: Photo
+  thumbnail?: { file: TdFile }
+  animation?: { thumbnail?: { file: TdFile } }
+  video?: { thumbnail?: { file: TdFile } }
+}
+type InlineResults = { inline_query_id: string; results: InlineResult[]; next_offset?: string }
+type ChoiceList = { items: Choice[]; next: number }
+
 const DATA_LABELS: Record<string, string> = {
-  id: 'ID', first_name: '名字', last_name: '姓氏', usernames: '用户名', active_usernames: '可用用户名', bio: '简介',
-  user_ids: '用户 ID', can_set_password: '可设置密码', has_password: '已设置密码', email_address_pattern: '邮箱',
+  first_name: '名字', last_name: '姓氏', usernames: '用户名', active_usernames: '可用用户名', bio: '简介',
+  can_set_password: '可设置密码', has_password: '已设置密码', email_address_pattern: '邮箱',
   device_model: '设备', system_version: '系统版本', platform: '平台', application_name: '应用名', application_version: '应用版本',
   ip_address: 'IP 地址', location: '位置', is_current: '当前会话', sessions: '设备会话', members: '成员',
   text: '内容', title: '名称', description: '说明', stories: '故事', reactions: '回应', url: '网页',
-  total_count: '总数', next_offset: '下一页游标', message_id: '消息 ID', chat_id: '对话 ID',
+  total_count: '总数',
   features: '功能', transactions: '流水', pricing: '价格', star_count: 'Stars', payment_options: '支付方式',
 }
 
@@ -40,20 +86,24 @@ function Result({ value, onLink, depth = 0 }: { value: unknown; onLink: (url: st
   if (typeof value === 'boolean') return <span>{value ? '是' : '否'}</span>
   if (typeof value === 'number' || typeof value === 'string') {
     const text = String(value)
-    return /^https?:\/\//i.test(text) ? <button className="text-link" onClick={() => onLink(text)}>{text}</button> : <span>{text}</span>
+    return /^https?:\/\//i.test(text) ? <button className="text-link" type="button" onClick={() => onLink(text)}>{text}</button> : <span>{text}</span>
   }
   if (depth > 6) return <span className="muted">…</span>
   if (Array.isArray(value)) return value.length ? <ul className="result-list">{value.slice(0, 100).map((item, index) => <li key={index}><Result value={item} depth={depth + 1} onLink={onLink} /></li>)}</ul> : <span className="muted">暂无数据</span>
   const data = value as Record<string, unknown>
-  const entries = Object.entries(data).filter(([key, item]) => key !== '@type' && item !== null)
+  const entries = Object.entries(data).filter(([key, item]) => !['@type', 'id', 'next_offset', 'next_from_message_id'].includes(key)
+    && !/_ids?$/.test(key) && item !== null)
   if (data['@type'] === 'ok') return <span className="positive"><Check size={15} />操作完成</span>
-  if (!entries.length) return <span>{typeof data['@type'] === 'string' ? data['@type'] : '暂无数据'}</span>
+  if (data['@type'] === 'importedContacts' && Array.isArray(data.user_ids)) {
+    return <span>已匹配 {data.user_ids.filter(Boolean).length} 位 Telegram 联系人</span>
+  }
+  if (!entries.length) return <span className="muted">暂无数据</span>
   return <dl className="result-table">{entries.map(([key, item]) => <div key={key}><dt>{DATA_LABELS[key] ?? key}</dt>
     <dd><Result value={item} onLink={onLink} depth={depth + 1} /></dd></div>)}</dl>
 }
 
-export function AccountTools({ path, scope, chatId, telegramId, onClose, onChat, onMini, onStory, onPurchase, onLink, onLogout, onScheduled }: {
-  path: string; scope: 'account' | 'chat'; chatId: number | null; telegramId: string | null; onClose: () => void
+export function AccountTools({ path, scope, chatId, topic, initialAction, onClose, onChat, onMini, onStory, onPurchase, onLink, onLogout, onScheduled }: {
+  path: string; scope: 'account' | 'chat'; chatId: number | null; topic: number | null; initialAction?: string; onClose: () => void
   onChat: (chat: Chat) => void; onMini: () => void; onStory: () => void; onPurchase: () => void; onLink: (url: string) => void; onLogout: () => void
   onScheduled?: () => void
 }) {
@@ -63,35 +113,148 @@ export function AccountTools({ path, scope, chatId, telegramId, onClose, onChat,
   const [error, setError] = useState('')
   const [result, setResult] = useState<unknown>(null)
   const [logOut, setLogOut] = useState(false)
+  const [choiceValues, setChoiceValues] = useState<Record<string, Choice[]>>({})
+  const [folderDefaults, setFolderDefaults] = useState<FolderDefaults | null>(null)
+  const [loadingFolder, setLoadingFolder] = useState(false)
+  const [inline, setInline] = useState<InlineResults | null>(null)
+  const [inlineText, setInlineText] = useState('')
+  const [pageOffset, setPageOffset] = useState('')
+  const [inviteFilter, setInviteFilter] = useState('')
+  const folderId = choiceValues.chat_folder_id?.[0]?.value
   useEffect(() => {
     const controller = new AbortController()
     void api<{ items: Action[] }>(`${path}/actions`, { signal: controller.signal }).then(({ items }) =>
-      setActions(items.filter((item) => item.scope === scope && !['pin_message', 'scheduled', 'pin_chat', 'archive', 'unarchive', 'mark_unread'].includes(item.id))))
+      {
+        if (controller.signal.aborted) return
+        const available = items.filter((item) => item.scope === scope &&
+          !['pin_message', 'scheduled', 'pin_chat', 'archive', 'unarchive', 'mark_unread', 'send_inline'].includes(item.id))
+        setActions(available)
+        setSelected(available.find((item) => item.id === initialAction) ?? null)
+      })
       .catch((error: unknown) => { if (!controller.signal.aborted) setError(errorText(error)) })
     return () => controller.abort()
-  }, [path, scope])
+  }, [initialAction, path, scope])
+  useEffect(() => {
+    if (selected?.id !== 'folder_edit' || !folderId) return
+    const controller = new AbortController()
+    setLoadingFolder(true)
+    setFolderDefaults(null)
+    void api<FolderDefaults>(`${path}/actions/folder_info`, {
+      method: 'POST', body: JSON.stringify({ values: { chat_folder_id: folderId } }), signal: controller.signal,
+    }).then(async (data) => {
+      const ids = data.included_chat_ids ?? []
+      const choices = ids.length ? await api<ChoiceList>(choiceEndpoint(path, 'chats', { selected: ids }),
+        { signal: controller.signal }) : { items: [] }
+      if (controller.signal.aborted) return
+      const labels = new Map(choices.items.map((item) => [item.value, item]))
+      setChoiceValues((old) => ({ ...old, included_chat_ids: ids.map((id) => labels.get(String(id)) ??
+        { value: String(id), label: '无法访问的对话', detail: '' }) }))
+      setFolderDefaults(data)
+    }).catch((failure) => { if (!controller.signal.aborted) setError(errorText(failure)) })
+      .finally(() => { if (!controller.signal.aborted) setLoadingFolder(false) })
+    return () => controller.abort()
+  }, [folderId, path, selected?.id])
+
+  function choose(action: Action) {
+    setSelected(action)
+    setChoiceValues({})
+    setFolderDefaults(null)
+    setLoadingFolder(false)
+    setInline(null)
+    setInlineText('')
+    setPageOffset('')
+    setInviteFilter('')
+    setResult(null)
+    setError('')
+  }
   async function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selected) return
     const fields = new FormData(event.currentTarget)
+    const current = selected
+    const list = LIST_ACTIONS[current.id]
+    if (list) return
+    for (const field of current.fields) {
+      const spec = entitySpec(current.id, field.name)
+      if (spec && !(current.id === 'stars' && field.name === 'user_id') && !field.optional && !choiceValues[field.name]?.length) {
+        setError(`请选择${spec[1]}`)
+        return
+      }
+    }
     const values = Object.fromEntries(selected.fields.map((field) => [
-      field.name, field.kind === 'boolean' ? fields.has(field.name) : fields.get(field.name),
-    ]))
+      field.name, field.kind === 'boolean' ? fields.has(field.name) : entitySpec(current.id, field.name)
+        ? (choiceValues[field.name] ?? []).map((item) => item.value).join(',')
+        : fields.get(field.name) ?? field.default,
+    ]).filter(([name]) => !(current.id === 'stars' && name === 'user_id')))
+    if ('offset' in values) values.offset = ''
+    if (current.id === 'add_contact') {
+      values.first_name ||= choiceValues.user_id?.[0]?.first_name || choiceValues.user_id?.[0]?.label || ''
+      values.last_name ||= choiceValues.user_id?.[0]?.last_name || ''
+    }
     setBusy(true)
     setError('')
     setResult(null)
+    setInline(null)
+    setPageOffset('')
     try {
+      if (current.id === 'public_chat') {
+        onChat(await api<Chat>(`${path}/chats/${values.username}`))
+        return
+      }
       const response = await post<Record<string, unknown>>(`${path}/actions/${selected.id}`, {
         values, chat_id: chatId, confirmed: fields.has('confirm'),
       })
-      if (response['@type'] === 'chat' && ['new_direct', 'new_secret', 'new_channel', 'public_chat'].includes(selected.id)) {
+      if (current.id === 'inline_query') {
+        setInline(response as unknown as InlineResults)
+        setInlineText(String(values.query ?? ''))
+      } else if (response['@type'] === 'chat' && ['new_direct', 'new_secret', 'new_group', 'new_channel', 'join_invite'].includes(current.id)) {
         onChat(response as unknown as Chat)
+      } else if ((current.id === 'new_group' || current.id === 'join_invite') && response.chat_id) {
+        onChat(await api<Chat>(`${path}/chats/${response.chat_id}`))
       } else {
         setResult(response)
+        setPageOffset(String(response.next_offset ?? ''))
       }
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
+  async function inlineAction(item?: InlineResult) {
+    if (!inline || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      if (item) {
+        await post(`${path}/actions/send_inline`, { chat_id: chatId, forum_topic: topic,
+          values: { query_id: inline.inline_query_id, result_id: item.id } })
+        onClose()
+      } else {
+        const more = await post<InlineResults>(`${path}/actions/inline_query`, {
+          chat_id: chatId, values: { bot_user_id: choiceValues.bot_user_id[0].value, query: inlineText, offset: inline.next_offset },
+        })
+        // Telegram assigns a separate query token to each result page.
+        setInline(more)
+      }
+    } catch (failure) { setError(errorText(failure)) }
+    finally { setBusy(false) }
+  }
+  async function loadMore(form: HTMLFormElement) {
+    if (!selected || !pageOffset || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const fields = new FormData(form)
+      const response = await post<Record<string, unknown>>(`${path}/actions/${selected.id}`, {
+        chat_id: chatId, values: { offset: pageOffset, query: fields.get('query') ?? '',
+          story_id: choiceValues.story_id?.[0]?.value },
+      })
+      setResult(response)
+      setPageOffset(String(response.next_offset ?? ''))
+    } catch (failure) { setError(errorText(failure)) }
+    finally { setBusy(false) }
+  }
+  const list = selected ? LIST_ACTIONS[selected.id] : undefined
+  const listChoice = choiceValues.list?.[0]
+  const folderReady = selected?.id !== 'folder_edit' || Boolean(folderId && folderDefaults && !loadingFolder)
   return <Modal title={scope === 'account' ? 'Telegram 工具' : '对话工具'} onClose={onClose} wide>
     <div className="tool-shortcuts"><button className="button secondary compact" onClick={onMini}><Globe2 size={16} />打开小程序</button>
       <button className="button secondary compact" onClick={onStory}><ImagePlus size={16} />发布故事</button>
@@ -101,16 +264,72 @@ export function AccountTools({ path, scope, chatId, telegramId, onClose, onChat,
     {logOut ? <div className="confirm-box"><p>此操作将结束此面板的 Telegram 授权。</p><button className="button danger compact" onClick={onLogout}>确认退出</button>
       <button className="button secondary compact" onClick={() => setLogOut(false)}>取消</button></div> : null}
     <div className="tools-layout">
-      <div className="tools-list">{actions.map((item) => <button key={item.id} className={selected?.id === item.id ? 'selected' : ''}
-        onClick={() => { setSelected(item); setResult(null); setError('') }}>{item.label}</button>)}</div>
-      <div className="tool-detail">{selected ? <form className="form" key={selected.id} onSubmit={run}>
-        <h3>{selected.label}</h3>{selected.id === 'contact_import' ? <ContactImport />
-          : selected.fields.map((field) => <ActionInput key={field.name} field={field} telegramId={selected.id === 'stars' ? telegramId : null} />)}
+      <div className="tools-list">{actions.map((item) => <button key={item.id} type="button" disabled={busy}
+        className={selected?.id === item.id ? 'selected' : ''} onClick={() => choose(item)}>{item.label}</button>)}</div>
+      <div className="tool-detail">{selected && list ? <div className="form" key={selected.id}>
+        <h3>{selected.label}</h3>
+        {selected.id === 'join_requests' ? <label>按邀请链接筛选<input type="url" value={inviteFilter}
+          placeholder="所有邀请链接" onChange={(event) => { setInviteFilter(event.target.value); setChoiceValues({}) }} /></label> : null}
+        <EntityPicker path={path} kind={list[0]} label={list[1]} chatId={chatId} value={choiceValues.list ?? []}
+          inviteLink={inviteFilter.trim()}
+          onChange={(items) => setChoiceValues({ list: items })} initialOpen />
+        {listChoice ? <div className="tool-shortcuts">{actions.filter((action) => LIST_SHORTCUTS[selected.id]?.includes(action.id))
+          .filter((action) => action.id !== 'terminate' || !listChoice.current).map((action) =>
+            <button type="button" key={action.id} className="button secondary compact" onClick={() => {
+              choose(action)
+              const field = action.fields.find((candidate) => entitySpec(action.id, candidate.name))
+              if (field) setChoiceValues({ [field.name]: [listChoice] })
+            }}>{action.label}</button>)}</div> : null}
+      </div> : selected ? <form className="form" key={selected.id} onSubmit={run}>
+        <h3>{selected.label}</h3>
+        {selected.id === 'contact_import' ? <ContactImport /> : selected.fields.map((field) => {
+          if (field.name === 'offset' || (selected.id === 'stars' && field.name === 'user_id')) return null
+          if (!folderReady && field.name !== 'chat_folder_id') return null
+          const spec = entitySpec(selected.id, field.name)
+          if (spec) return <EntityPicker key={field.name === 'story_ids' && selected.id === 'album_story_order'
+            ? `${field.name}:${choiceValues.story_album_id?.[0]?.value}` : field.name}
+            path={path} kind={spec[0]} label={spec[1]} chatId={selected.scope === 'chat' ? chatId : null} topic={topic}
+            album={choiceValues.story_album_id?.[0]?.value} value={choiceValues[field.name] ?? []}
+            initialOpen={selected.id === 'public_chat'} excludeCurrent={selected.id === 'terminate'}
+            multiple={field.kind === 'integers'} ordered={['story_album_order', 'album_story_order'].includes(selected.id)}
+            disabled={busy || (spec[0] === 'album-stories' && !choiceValues.story_album_id?.length)}
+            onChange={(items) => {
+              setResult(null)
+              setInline(null)
+              setPageOffset('')
+              setChoiceValues((old) => ({ ...old, [field.name]: items, ...(field.name === 'story_album_id' ? { story_ids: [] } : {}) }))
+            }} />
+          const contact = selected.id === 'add_contact' ? choiceValues.user_id?.[0] : undefined
+          const prefilled = field.name === 'name' ? folderDefaults?.name.text.text
+            : field.name === 'include_groups' ? folderDefaults?.include_groups
+            : field.name === 'include_channels' ? folderDefaults?.include_channels : undefined
+          const name = field.name === 'first_name' ? contact?.first_name || contact?.label
+            : field.name === 'last_name' ? contact?.last_name : undefined
+          return <ActionInput key={`${field.name}:${folderDefaults ? folderId : ''}:${name === undefined ? '' : contact?.value}`}
+            field={field} initial={prefilled ?? name} />
+        })}
+        {loadingFolder ? <p className="muted">正在读取文件夹…</p> : null}
         {selected.confirm ? <label className="check-line"><input type="checkbox" name="confirm" required />确认执行</label> : null}
-        <button className="button primary" disabled={busy}>{busy ? '处理中…' : '执行'}</button>
+        <button className="button primary" disabled={busy || !folderReady}>{busy ? '处理中…'
+          : selected.id === 'inline_query' ? '查找结果' : selected.id === 'public_chat' ? '打开对话' : selected.label}</button>
         <Err message={error} />{result !== null ? <div className="result">
           {selected.id === 'open_story' && isStory(result)
             ? <OpenStory path={path} story={result} /> : <Result value={result} onLink={onLink} />}
+        </div> : null}
+        {pageOffset ? <button type="button" className="button secondary compact" disabled={busy}
+          onClick={(event) => { if (event.currentTarget.form) void loadMore(event.currentTarget.form) }}>下一页</button> : null}
+        {inline ? <div className="entity-options">
+          {inline.results.length ? inline.results.map((item) => {
+            const file = item.thumbnail?.file ?? item.animation?.thumbnail?.file ?? item.video?.thumbnail?.file ?? item.photo?.sizes[0]?.photo
+            return <button className="inline-result-choice" key={item.id} type="button" disabled={busy}
+              onClick={() => void inlineAction(item)}>
+              {file ? <img src={`/api${path}/files/${file.id}?inline=true`} alt="" loading="lazy" /> : null}
+              <span>{item.title || item.description || item.url || '发送此媒体结果'}
+                {item.title && item.description ? <small>{item.description}</small> : null}</span>
+            </button>
+          })
+            : <p className="muted">机器人未返回可发送的结果</p>}
+          {inline.next_offset ? <button type="button" disabled={busy} onClick={() => void inlineAction()}>下一页</button> : null}
         </div> : null}
       </form> : <Empty title="选择一个操作" />}</div>
     </div>
@@ -136,7 +355,7 @@ function OpenStory({ path, story }: { path: string; story: StoryRecord }) {
     return () => { void post(`${endpoint}/close`).catch(() => undefined) }
   }, [active, endpoint])
   const file = story.content.video?.video ?? story.content.photo?.sizes.at(-1)?.photo
-  if (!active) return <><button className="button secondary" onClick={() => {
+  if (!active) return <><button className="button secondary" type="button" onClick={() => {
     void post(`${endpoint}/open`).then(() => setActive(true)).catch((error: unknown) => setError(errorText(error)))
   }}>播放故事</button><Err message={error} /></>
   return <>
@@ -146,27 +365,32 @@ function OpenStory({ path, story }: { path: string; story: StoryRecord }) {
   </>
 }
 
-export function MiniAppForm({ path, chatId, onOpen, onClose }: { path: string; chatId: number | null; onOpen: (page: WebPage) => void; onClose: () => void }) {
+export function MiniAppForm({ path, chatId, onOpen, onClose, onLink }: {
+  path: string; chatId: number | null; onOpen: (page: WebPage) => void; onClose: () => void
+  onLink: (link: string, allowWrite: boolean) => void
+}) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [bot, setBot] = useState<Choice[]>([])
+  const [link, setLink] = useState('')
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const data = new FormData(event.currentTarget)
+    if (link.trim()) { onLink(link.trim(), new FormData(event.currentTarget).has('write_access')); return }
+    if (!bot[0]) { setError('请选择机器人'); return }
     setBusy(true)
     try {
-      onOpen(await post<WebPage>(`${path}/mini-app`, {
-        bot_user_id: Number(data.get('bot_user_id')), chat_id: chatId ?? 0,
-        short_name: data.get('short_name'), start_parameter: data.get('start_parameter'), write_access: data.has('write_access'),
-      }))
+      onOpen(await post<WebPage>(`${path}/mini-app`, { bot_user_id: Number(bot[0].value), chat_id: chatId ?? 0 }))
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
   return <Modal title="打开 Telegram 小程序" onClose={onClose}>
     <form className="form" onSubmit={submit}>
-      <label>机器人用户 ID<input name="bot_user_id" inputMode="numeric" pattern="[0-9]+" autoFocus required /></label>
-      <label>小程序短名称<input name="short_name" placeholder="留空打开机器人的主小程序" /></label>
-      <label>启动参数<input name="start_parameter" placeholder="可选" /></label>
-      <label className="check-line"><input name="write_access" type="checkbox" />允许机器人向此账号发消息</label>
+      <EntityPicker path={path} kind="bots" label="机器人" value={bot} onChange={(next) => { setBot(next); setLink('') }} disabled={busy} />
+      <label>小程序链接<input value={link} placeholder="可粘贴 t.me 小程序链接" onChange={(event) => {
+        setLink(event.target.value)
+        if (event.target.value) setBot([])
+      }} /></label>
+      {link.trim() ? <label className="check-line"><input name="write_access" type="checkbox" />允许机器人向此账号发消息</label> : null}
       <Err message={error} /><div className="modal-actions"><button className="button primary" disabled={busy}><Globe2 size={16} />{busy ? '连接中…' : '通过 Resin 打开'}</button></div>
     </form>
   </Modal>
@@ -450,7 +674,10 @@ export function BrowserWindow({ page, path, onClose, onInvoice, onNavigate, noti
       if (page.kind === 'payment' || (page.kind === 'mini' && !link.telegram)) send({ type: 'navigate', url: link.url })
       else void onNavigate(link.url)
       setLink(null)
-    }}><ArrowUpRight size={16} />打开此网页</button><button className="button secondary compact" onClick={() => setLink(null)}>取消</button></div> : null}
+    }}><ArrowUpRight size={16} />在面板中打开</button>
+      {browserLink(link.url) ? <a className="button secondary compact" href={browserLink(link.url)!} target="_blank"
+        rel="noopener noreferrer" onClick={() => setLink(null)}>在本机浏览器打开</a> : null}
+      <button className="button secondary compact" onClick={() => setLink(null)}>取消</button></div> : null}
     {dialog ? <div className="confirm-box"><p>{dialog.message}</p><button className="button primary compact" onClick={() => {
       send({ type: 'dialog', accept: true, text }); setDialog(null)
     }}>确认</button><button className="button secondary compact" onClick={() => { send({ type: 'dialog', accept: false }); setDialog(null) }}>取消</button></div> : null}

@@ -14,15 +14,18 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
 from panel import __version__
+from panel.choices import router as choices_router
 from panel.config import Settings
 from panel.demo import DemoRuntime, seed
 from panel.drafts import router as draft_router
+from panel.egress_location import router as egress_location_router
 from panel.http import (
     COOKIE, SESSION_TTL, AccountId, AccountPatch, Gateway, GatewayUpdate, Input, Login, NewAccount, session, sse, valid_origin,
 )
 from panel.message_extras import router as message_extras_router
 from panel.message_tools import router as message_tools_router
 from panel.notifications import router as notification_router
+from panel.proxies import router as proxy_nodes_router
 from panel.push import PushRelay, router as push_router
 from panel.resin import Broker, ResinClient, RouteUnavailable
 from panel.runtime import AccountPool, RemoteRuntime
@@ -53,6 +56,8 @@ class Panel:
         self.payments: dict[str, dict] = {}
         self.uploads: dict[tuple[str, str], dict] = {}
         self.page_lock = asyncio.Lock()
+        self.proxy_edit_lock = asyncio.Lock()
+        self.proxy_check_limit = asyncio.Semaphore(5)
         self.draft_locks = tuple(asyncio.Lock() for _ in range(64))
         self.reaper: asyncio.Task | None = None
         self.account_cleanup: asyncio.Task | None = None
@@ -159,8 +164,6 @@ class Panel:
         view = self.pool.snapshot(account["id"])
         if not include_auth:
             view.pop("auth", None)
-        if self.settings.mode == "demo" and account["gateway_id"] and view["status"] == "online":
-            view["egress"] = {"status": "verified", "ip": "198.51.100.24", "checked_at": time.time(), "reason": None}
         return {**account, **view, "pinned": bool(account["pinned"])}
 
 
@@ -254,6 +257,7 @@ async def state(request: Request):
         "version": __version__,
         "accounts": [panel.account_view(account) for account in panel.store.accounts()],
         "gateways": panel.store.gateways(),
+        "proxy_nodes": panel.store.proxy_nodes(),
         "pending_account_cleanups": panel.store.pending_cleanup_count(),
         "limits": {"accounts": panel.settings.max_accounts, "online": panel.settings.max_online,
                    "browsers": panel.settings.max_browsers},
@@ -303,14 +307,26 @@ async def delete_gateway(request: Request, gateway_id: str):
 
 class BulkBindings(Input):
     account_ids: list[str] = Field(min_length=1, max_length=100)
-    gateway_id: str
+    gateway_id: str | None = None
+    proxy_node_id: str | None = None
+
+
+def validate_proxy(store: Store, gateway_id: str | None, node_id: str | None) -> None:
+    if gateway_id and node_id:
+        raise HTTPException(422, "每个账号只能选择一个代理出口")
+    if gateway_id and not store.gateway(gateway_id):
+        raise HTTPException(422, "绑定的 Resin 网关不存在")
+    if node_id and not store.proxy_node(node_id):
+        raise HTTPException(422, "绑定的代理节点不存在")
 
 
 @api.put("/bindings")
 async def bind_accounts(request: Request, body: BulkBindings):
     panel = request.app.state.panel
-    if not panel.store.gateway(body.gateway_id):
-        raise HTTPException(404, "代理不存在")
+    if not (body.gateway_id or body.proxy_node_id):
+        raise HTTPException(422, "请选择代理出口")
+    validate_proxy(panel.store, body.gateway_id, body.proxy_node_id)
+    bindings = {"gateway_id": body.gateway_id, "proxy_node_id": body.proxy_node_id}
     if any(not panel.store.account(account) for account in body.account_ids):
         raise HTTPException(404, "部分账号已不存在")
     updated = []
@@ -319,10 +335,10 @@ async def bind_accounts(request: Request, body: BulkBindings):
         try:
             async with panel.pool.lock(identity):
                 record = panel.account(identity)
-                if record["gateway_id"] != body.gateway_id:
+                if any(record[key] != value for key, value in bindings.items()):
                     await panel.close_page(identity)
                     await panel.pool.stop_locked(identity)
-                    record = panel.store.update_account(identity, {"gateway_id": body.gateway_id})
+                    record = panel.store.update_account(identity, bindings)
                 if record["pinned"]:
                     await panel.pool.enqueue(record)
                 updated.append(identity)
@@ -334,12 +350,15 @@ async def bind_accounts(request: Request, body: BulkBindings):
 @api.post("/accounts", status_code=201)
 async def create_account(request: Request, body: NewAccount):
     panel = request.app.state.panel
+    gateway = str(body.gateway_id) if body.gateway_id else None
+    node = str(body.proxy_node_id) if body.proxy_node_id else None
+    validate_proxy(panel.store, gateway, node)
     try:
         account = panel.store.create_account(
-            body.name, body.grouping.strip(), str(body.gateway_id) if body.gateway_id else None, panel.settings.max_accounts,
+            body.name, body.grouping.strip(), gateway, panel.settings.max_accounts, proxy_node_id=node,
         )
     except sqlite3.IntegrityError:
-        raise HTTPException(422, "绑定的 Resin 网关不存在") from None
+        raise HTTPException(422, "绑定的代理出口不存在") from None
     except LimitReached:
         raise HTTPException(409, "账号数量已达到 1,000 个") from None
     return panel.account_view(account, include_auth=True)
@@ -410,13 +429,19 @@ async def edit_account(request: Request, account: AccountId, body: AccountPatch)
             raise HTTPException(422, "账号名称不能为空")
     async with panel.pool.lock(account):
         prior = panel.account(account)
-        if "gateway_id" in values and values["gateway_id"] != prior["gateway_id"]:
-            if values["gateway_id"] and not panel.store.gateway(values["gateway_id"]):
-                raise HTTPException(422, "绑定的 Resin 网关不存在")
+        validate_proxy(panel.store, values.get("gateway_id"), values.get("proxy_node_id"))
+        if values.get("gateway_id"):
+            values["proxy_node_id"] = None
+        elif values.get("proxy_node_id"):
+            values["gateway_id"] = None
+        if any(key in values and values[key] != prior[key] for key in ("gateway_id", "proxy_node_id")):
             await panel.close_page(account)
             await panel.pool.stop_locked(account)
-        updated = panel.store.update_account(account, values)
-        if updated["pinned"] and (updated["gateway_id"] or panel.settings.mode == "demo"):
+        try:
+            updated = panel.store.update_account(account, values)
+        except sqlite3.IntegrityError:
+            raise HTTPException(422, "绑定的代理出口不存在") from None
+        if updated["pinned"] and (updated["gateway_id"] or updated["proxy_node_id"] or panel.settings.mode == "demo"):
             await panel.pool.enqueue(updated)
     return panel.account_view(updated, include_auth=True)
 
@@ -446,15 +471,12 @@ async def check_route(request: Request, account: AccountId):
     panel = request.app.state.panel
     async with panel.pool.lock(account):
         record = panel.account(account)
+        if not (record["gateway_id"] or record["proxy_node_id"]):
+            raise HTTPException(409, "请先绑定代理出口")
         if panel.settings.mode == "demo":
-            if not record["gateway_id"]:
-                raise HTTPException(409, "请先绑定 Resin")
             return {"ip": "198.51.100.24", "status": "verified", "checked_at": time.time(), "demo": True}
-        gateway = panel.store.gateway(record["gateway_id"], secrets=True) if record["gateway_id"] else None
-        if not gateway:
-            raise HTTPException(409, "请先绑定 Resin")
-        route = panel.broker.bind(account, gateway)
         try:
+            route = await panel.broker.account_route(record)
             return await route.probe()
         except RouteUnavailable as error:
             raise HTTPException(502, str(error)) from None
@@ -480,6 +502,9 @@ async def remove_account(request: Request, account: AccountId):
 
 app.include_router(api)
 app.include_router(telegram_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(choices_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(egress_location_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(proxy_nodes_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(draft_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(message_extras_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(message_tools_router, prefix="/api", dependencies=[Depends(session)])

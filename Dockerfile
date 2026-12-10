@@ -1,3 +1,5 @@
+FROM ghcr.io/sagernet/sing-box:v1.14.8@sha256:7dc4b49550831228d5160ead9acdff7833e5bc3c5ed843723b2adfa6147f765c AS proxy-core
+
 FROM condaforge/miniforge3:latest AS build
 
 WORKDIR /app
@@ -14,6 +16,7 @@ FROM condaforge/miniforge3:latest
 ENV PYTHONUNBUFFERED=1 PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 WORKDIR /app
 COPY --from=build /opt/conda/envs/telegram-admin-panel /opt/conda/envs/telegram-admin-panel
+COPY --from=proxy-core /usr/local/bin/sing-box /usr/local/bin/sing-box
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 nftables util-linux \
     && conda run --no-capture-output -n telegram-admin-panel python -m playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* \

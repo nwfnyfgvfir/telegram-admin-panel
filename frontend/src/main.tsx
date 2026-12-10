@@ -1,19 +1,21 @@
 import { StrictMode, Suspense, lazy, useCallback, useEffect, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowRight, Cable, CheckCircle2, ChevronRight, CircleAlert, Layers3, LogOut, MessageCircle, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from 'lucide-react'
+import { Activity, ArrowRight, Cable, CheckCircle2, ChevronRight, CircleAlert, Layers3, LogOut, MessageCircle, Network, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from 'lucide-react'
 import { Accounts, AccountEditor } from './Accounts'
 import { Gateways } from './Gateways'
 import { NotificationControl } from './NotificationControl'
+import { ProxyNodes } from './ProxyNodes'
 import { api, errorText, post, type Account, type Notify, type Session, type Workspace } from './api'
 import { Avatar, Err } from './ui'
 import './styles.css'
 
 const Chats = lazy(() => import('./Chats'))
-type View = 'accounts' | 'chats' | 'gateways'
+type View = 'accounts' | 'chats' | 'gateways' | 'nodes'
 const NAV = [
   { key: 'accounts', name: '账号管理', icon: Layers3 },
   { key: 'chats', name: 'Telegram 对话', icon: MessageCircle },
   { key: 'gateways', name: 'Resin 网关', icon: Cable },
+  { key: 'nodes', name: '代理节点池', icon: Network },
 ] satisfies { key: View; name: string; icon: typeof Layers3 }[]
 
 function Brand() {
@@ -133,11 +135,12 @@ function App() {
       <main className={`main-content ${view === 'chats' ? 'chat-content' : ''}`}>
         {data ? view === 'accounts' ? <Accounts data={data} onNew={() => setEditor('new')} onOpen={openAccount} onDetails={setEditor} onChange={() => void refresh()} notify={notify} />
           : view === 'gateways' ? <Gateways data={data} onChange={() => void refresh()} notify={notify} />
+          : view === 'nodes' ? <ProxyNodes data={data} onChange={() => void refresh()} notify={notify} />
           : <Suspense fallback={<div className="boot">加载对话…</div>}><Chats data={data} selected={focus} onSelect={setFocus} notify={notify} onAccountSettings={setEditor} /></Suspense>
           : <div className="boot">加载工作台…</div>}
       </main>
       {data && editor ? <AccountEditor key={editor === 'new' ? 'new' : editor.id} account={editingAccount}
-        gateways={data.gateways} onClose={() => setEditor(null)} onSaved={() => void refresh()} notify={notify} /> : null}
+        gateways={data.gateways} nodes={data.proxy_nodes ?? []} onClose={() => setEditor(null)} onSaved={() => void refresh()} notify={notify} /> : null}
     </div>
     {toast ? <div className={`toast ${toast.kind === 'error' ? 'toast-error' : ''}`} role="status">
       {toast.kind === 'error' ? <CircleAlert size={18} /> : <CheckCircle2 size={18} />}<span>{toast.message}</span>

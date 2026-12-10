@@ -43,7 +43,7 @@ export function MessageInfo({ path, message, onClose }: { path: string; message:
       : READ_STATUS[info.read['@type']] ?? '阅读时间不可用'}</p> : null}
     {info?.viewers ? <div className="viewer-list"><h3>读者</h3>
       {info.viewers.viewers.length ? <ul>{info.viewers.viewers.map((viewer) => <li key={viewer.user_id}>
-        <span>{viewer.name || viewer.user_id}</span><time>{dateLabel(viewer.view_date)}</time></li>)}</ul> : <p className="muted">暂无读者数据</p>}
+        <span>{viewer.name || '未知用户'}</span><time>{dateLabel(viewer.view_date)}</time></li>)}</ul> : <p className="muted">暂无读者数据</p>}
     </div> : null}
     {info?.available.some((key) => !info[key as keyof Info]) ? <p className="state-note">部分详情暂时无法从 Telegram 查询。</p> : null}
     <Err message={error} />

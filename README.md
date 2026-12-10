@@ -3,7 +3,7 @@
 面向单管理员的自托管 Telegram 多账号网页工作台。
 
 - **多账号管理**：集中管理最多 1,000 个账号、分组、常驻在线、排队调度和独立持久化设备指纹。
-- **出口强隔离**：每个账号用固定 UUID 组成 [Resin](https://github.com/Resinat/Resin/blob/master/DESIGN.md) 的粘性代理身份（`Platform.<UUID>`）。TDLib 和隔离 Chromium 容器默认阻断直连外网，所有流量经账号专属 SOCKS5 中继传输。
+- **出口强隔离**：账号可绑定代理节点池中的节点或 [Resin](https://github.com/Resinat/Resin/blob/master/DESIGN.md) 网关。Resin 使用固定账号 UUID 形成粘性代理身份（`Platform.<UUID>`）。TDLib 和隔离 Chromium 的出站访问经过账号专属 SOCKS5 中继。
 - **数据加密隔离**：每个 Telegram 账号拥有独立的加密 TDLib 数据库；第三方网页、小程序与测试支付页在按账号隔离的 Chromium 中打开并加密持久化状态。
 
 ---
@@ -51,14 +51,14 @@
    - 内核支持非特权用户命名空间（Chromium 沙箱需要；目录内已附带 Playwright [Chromium seccomp 配置](https://github.com/microsoft/playwright/blob/v1.64.1/utils/docker/seccomp_profile.json)）。
 2. **域名**：准备一个已解析到服务器公网 IP 的域名（例如 `panel.example.com`）。
 3. **Telegram 应用凭据**：前往 [Telegram 开发者控制台](https://my.telegram.org/apps) 创建应用，记录 `App api_id`（纯数字）和 `App api_hash`（字符串）。
-4. **Resin 网关**：准备已配置好节点与 Platform 的 Resin，并获取 SOCKS5 主机、端口、Platform 名称和代理令牌（`Proxy Token`）。
+4. **代理出口**：准备节点池可导入的分享链接或 sing-box 节点配置。如果使用 Resin，准备 SOCKS5 主机、端口、Platform 名称和代理令牌（`Proxy Token`）。
 
 ### 2. 准备 `deploy/` 目录与 `.env`
 
 只需将仓库 `deploy/` 中的以下 **3 个文件**放到服务器同一目录（项目其余源码文件均不需要；`deploy/start.sh` 已在构建时打包进镜像，运行时不挂载，直接拷贝整个 `deploy/` 目录也无影响）：
 
 - `deploy/compose.yaml`（预构建镜像编排文件）
-- `deploy/chromium-seccomp.json`（`browser` 容器唯一引用的宿主机文件）
+- `deploy/chromium-seccomp.json`（`browser` 容器使用的沙箱配置）
 - `deploy/.env.example`（配置模板，复制为 `.env` 使用）
 
 进入该目录并创建 `.env`：
@@ -73,7 +73,7 @@ chmod 600 .env
 
 ```dotenv
 # 预构建 GHCR 镜像地址与版本标签
-PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.7
+PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.8
 
 # 对外访问的 HTTPS 域名（不要加 https://，也不要带路径；如使用非 443 端口写 panel.example.com:8443）
 # 必须与 Nginx 的对外访问地址一致，否则登录和 WebSocket 会因 Origin 校验被拒
@@ -86,7 +86,7 @@ PANEL_BIND=127.0.0.1:8000
 PANEL_ADMIN_USERNAME=admin
 PANEL_ADMIN_PASSWORD=请替换为至少12位的强密码
 
-# 留空即可：首次启动自动生成并持久化到 Docker 卷；如需与数据卷分离保存，也可手工填写
+# 留空即可。首次启动自动生成并保存到 ./data，也可以手工填写
 PANEL_MASTER_KEY=
 PANEL_INTERNAL_TOKEN=
 
@@ -101,10 +101,11 @@ PANEL_UPLOAD_LIMIT_MIB=4096
 TG_TEST_DC=0
 ```
 
-> **自动生成密钥的保存位置与安全权衡**：
-> - `PANEL_MASTER_KEY` 留空时，`panel` 容器首次启动会自动生成 32 字节密钥并写入 `panel-data` 卷中的 `/data/panel/master.key`（仅 `panel` 可访问，权限 `0600`），后续重启自动复用。
-> - `PANEL_INTERNAL_TOKEN` 留空时，`panel` 容器首次启动会自动生成随机令牌并写入独立共享卷 `internal-auth` 的 `/data/auth/internal.token`（`telegram` 与 `browser` 只读挂载，无法接触 `panel.sqlite3` 或 `master.key`）。
-> - **安全提示**：自动生成的 `master.key` 与数据库位于同一 `panel-data` 卷中，部署最省心；如果希望主密钥与数据库磁盘卷物理分离（更高安全等级），可在有项目 Conda 环境的机器上执行下方命令手动生成并填入 `.env`（环境变量优先于自动生成文件）：
+> **自动生成密钥的保存位置**
+>
+> - `PANEL_MASTER_KEY` 留空时，首次启动会生成 32 字节密钥，保存在宿主机的 `data/panel-data/master.key`（容器内是 `/data/panel/master.key`，权限 `0600`），后续重启会复用。
+> - `PANEL_INTERNAL_TOKEN` 留空时，首次启动会生成随机令牌，保存在宿主机的 `data/internal-auth/internal.token`。两个工作容器只读挂载这个目录。
+> - 若希望将密钥和数据库分开保存，可以在有项目 Conda 环境的机器上运行下面的命令生成密钥，并填入 `.env`。环境变量优先于自动生成的文件。
 >
 > ```bash
 > conda run -n telegram-admin-panel python -c "import base64, secrets; print('PANEL_MASTER_KEY=' + base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()); print('PANEL_INTERNAL_TOKEN=' + secrets.token_urlsafe(32))"
@@ -125,6 +126,8 @@ docker compose pull
 docker compose up -d
 docker compose ps
 ```
+
+首次启动会在 `compose.yaml` 同级生成 `data/`。其中 `panel-data` 保存面板数据库和主密钥，`telegram-data` 保存 Telegram 会话库，`browser-data` 保存隔离浏览器数据，`internal-auth` 保存容器间鉴权令牌。源码构建也使用其 Compose 文件同级的 `data/`。
 
 3. 确认 `panel`、`telegram`、`browser` 三个容器均为 `Up`，并在本机验证后端健康检查：
 
@@ -204,12 +207,14 @@ curl https://panel.example.com/api/health
 ### 5. 首次登录、配置 Resin 与接入 Telegram 账号
 
 1. **登录管理面板**：浏览器打开 `https://<你的 PANEL_DOMAIN>`，使用 `.env` 中的 `PANEL_ADMIN_USERNAME` 与 `PANEL_ADMIN_PASSWORD` 登录。
-2. **添加 Resin 网关**：
+2. **配置代理出口**：
+   - 进入 **「代理节点池」→「导入节点」**，每行粘贴一条分享链接，也可粘贴 Base64 订阅正文或 sing-box JSON。支持 VMess、VLESS、Shadowsocks、Trojan、SOCKS5、HTTP(S)、Hysteria、Hysteria 2、TUIC、AnyTLS、SSH 和 NaiveProxy。Snell 和单对端 WireGuard 可通过 sing-box JSON 导入。节点需使用内核支持的传输和认证参数。
+   - 点击 **「检测出口」**，查看经该节点发出 HTTPS 请求后的公网出口 IP 和请求耗时。点击 **「编辑」** 可改名称、服务器或端口，也可粘贴新的连接配置。
    - 进入左侧 **「Resin 网关」**，填写 SOCKS5 主机、端口、Platform 和代理令牌。点击 **「检测代理」**，面板会经过代理发出 HTTPS 请求并显示出口 IP。
    - 点击网关卡片上的 **「编辑」** 可更新配置。编辑时令牌留空会继续使用已保存的值。代理连接参数变更后，绑定账号的旧代理连接会关闭，并在下次连接时使用新配置。
    - 若 Resin 运行在同一台宿主机上，主机地址可填 `host.docker.internal`（需确保 Resin 监听地址允许 Docker 网桥访问，而不仅是 `127.0.0.1`）。
 3. **添加账号并绑定出口**：
-   - 在 **「账号管理」** 中添加账号并绑定 Resin 网关。账号创建后即自动持久化固定 UUID 与一套独立设备指纹（可在账号详情查看）。
+   - 在 **「账号管理」** 中添加账号，在 **「代理出口」** 按名称选择一个节点或 Resin 网关。编辑账号和批量绑定也可更换出口。Telegram 会话和隔离浏览器共用该出口。
    - 确认移除账号后，账号会从列表中消失，代理连接随即关闭。面板在后台清理服务器上的授权库和网页数据，并在账号管理页显示待清理的账号数量。工作进程恢复后，面板会自动重试清理。
 4. **登录 Telegram**：
    - 点击账号右侧 **「打开」**，等待出口租约核对后，用官方客户端扫描二维码，或按提示完成手机号验证码、邮箱和两步验证。
@@ -239,13 +244,13 @@ conda run -n telegram-admin-panel docker compose ps
 
 | 变量名 | 必填 | 格式与校验要求 | 说明与注意事项 |
 | --- | --- | --- | --- |
-| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.7` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
+| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.8` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
 | `PANEL_DOMAIN` | 是 | 对外 HTTPS 主机名（如 `panel.example.com` 或 `panel.example.com:8443`） | 生成 `PANEL_PUBLIC_ORIGIN=https://<PANEL_DOMAIN>` 用于 Origin 校验与 Web Push。必须与外部 Nginx 对外地址一致，**不要**加 `https://` 或路径 |
 | `PANEL_BIND` | 否 | `<IP>:<端口>`（默认 `127.0.0.1:8000`） | `panel` 容器映射到宿主机的监听地址。默认仅监听本机回环供本机 Nginx 反代；如端口冲突可改为 `127.0.0.1:8080` |
 | `PANEL_ADMIN_USERNAME` | 否 | 字符串（默认 `admin`） | 面板管理员登录用户名 |
 | `PANEL_ADMIN_PASSWORD` | 是 | 字符串，**至少 12 个字符** | 面板管理员登录密码；修改后重启 `panel` 生效 |
-| `PANEL_MASTER_KEY` | 否（留空自动生成） | **32 字节** URL-safe Base64（44 字符，仅含字母、数字、`-`、`_`、`=`） | **全局加密主密钥**。加密库内 Resin 令牌与推送订阅，并派生各账号 TDLib 数据库密钥、隔离浏览器密钥、SOCKS5 中继密码和 VAPID 密钥。留空时首次启动自动生成到 `panel-data` 卷的 `/data/panel/master.key`；**启用后不可丢失或随意更改** |
-| `PANEL_INTERNAL_TOKEN` | 否（留空自动生成） | 高强度随机字符串，**至少 32 个字符** | **容器间内部鉴权令牌**（`panel` 调用 `telegram`/`browser` 的 `Bearer` 密钥）。留空时首次启动自动生成到 `internal-auth` 卷的 `/data/auth/internal.token`（两个工作容器只读挂载）。不参与磁盘加密，**可随时轮换** |
+| `PANEL_MASTER_KEY` | 否（留空自动生成） | **32 字节** URL-safe Base64（44 字符，仅含字母、数字、`-`、`_`、`=`） | **全局加密主密钥**。加密库内 Resin 令牌、节点连接配置与推送订阅，并派生各账号 TDLib 数据库密钥、隔离浏览器密钥、SOCKS5 中继密码和 VAPID 密钥。留空时保存到宿主机的 `data/panel-data/master.key`。**启用后不可丢失或随意更改** |
+| `PANEL_INTERNAL_TOKEN` | 否（留空自动生成） | 高强度随机字符串，**至少 32 个字符** | **容器间内部鉴权令牌**（`panel` 调用 `telegram`/`browser` 的 `Bearer` 密钥）。留空时保存到宿主机的 `data/internal-auth/internal.token`（两个工作容器只读挂载）。不参与磁盘加密，**可随时轮换** |
 | `TG_API_ID` | 是 | 纯数字整数 | Telegram 开发者应用的 `api_id`，从 [my.telegram.org/apps](https://my.telegram.org/apps) 获取 |
 | `TG_API_HASH` | 是 | 非空字符串 | Telegram 开发者应用的 `api_hash`，从 [my.telegram.org/apps](https://my.telegram.org/apps) 获取 |
 | `PANEL_MAX_ONLINE` | 否 | 正整数（默认 `32`） | 同时在线的 TDLib 会话上限，超出进入排队 |
@@ -262,12 +267,12 @@ conda run -n telegram-admin-panel docker compose ps
 ### 发布新版本镜像
 
 ```bash
-git tag v0.1.7
-git push origin v0.1.7
+git tag v0.1.8
+git push origin v0.1.8
 ```
 
 推送后工作流会自动生成并推送以下标签：
-- 稳定语义化版本（如 `v0.1.7`）：同时推送 `v0.1.7`、`0.1.7`、`0.1` 与 `latest`；
+- 稳定语义化版本（如 `v0.1.8`）：同时推送 `v0.1.8`、`0.1.8`、`0.1` 与 `latest`；
 - 预发布版本（如 `v0.1.0-rc.1`）：推送 `v0.1.0-rc.1` 与 `0.1.0-rc.1`（不覆盖 `latest`）；
 - 也可在 GitHub 仓库的 **Actions → Publish Docker image to GHCR** 页面点击 **Run workflow** 手动触发构建（生成 `sha-<commit>` 标签）。
 
@@ -278,6 +283,8 @@ git push origin v0.1.7
 ## 六、日常运维、备份与常见排查
 
 ### 更新升级
+
+旧部署如果仍使用 Docker 命名卷，在更换 Compose 文件前先备份并迁移原卷数据，否则新版会从同级的空 `data/` 目录启动。
 
 - **GHCR 镜像部署（在 `deploy/` 目录执行）**：更新 `deploy/.env` 中的 `PANEL_IMAGE` 标签（或使用 `:latest`），执行：
   ```bash
@@ -290,30 +297,23 @@ git push origin v0.1.7
 
 ### 备份与恢复要点
 
-完整迁移或灾难恢复需要**同时备份**：
-
-1. `.env` 文件（若手动设置了 `PANEL_MASTER_KEY`，此文件必不可少）
-2. Docker 卷 `panel-data`（`/data/panel/panel.sqlite3`，以及自动生成模式下的 `/data/panel/master.key`）
-3. Docker 卷 `telegram-data`（`/data/tdlib`：各账号加密 TDLib 会话库）
-4. Docker 卷 `browser-data`（`/data/browser`：各账号加密浏览器状态与小程序存储）
-
-（`internal-auth` 卷只存放容器间通信令牌，重建后会自动重新生成，无需备份。）
+完整备份应包含 Compose 文件同级的 `data/` 和 `.env`。复制到新机器时保留权限和数字所有者（数据子目录使用 UID/GID `10001:10001`），并一起复制 `compose.yaml` 和 `chromium-seccomp.json`。主密钥必须与原数据库配套。
 
 备份前建议先暂停写入服务以保证 SQLite 一致性：
 
 ```bash
 docker compose stop panel telegram browser
-# 在此处归档 Docker 卷与 .env
+# 在此处归档 ./data 和 .env，并保留权限及所有者
 docker compose start panel telegram browser
 ```
 
 ### 轮换 `PANEL_INTERNAL_TOKEN`
 
 - **手动设置模式**：修改 `.env` 中的 `PANEL_INTERNAL_TOKEN`，执行 `docker compose up -d`。
-- **自动生成模式**：停止服务并删掉 `internal-auth` 卷后重启，容器会自动生成新令牌：
+- **自动生成模式**：停止服务后移除旧令牌文件，再启动服务生成新令牌：
   ```bash
   docker compose down
-  docker volume rm telegram-admin-panel_internal-auth
+  sudo rm -- ./data/internal-auth/internal.token
   docker compose up -d
   ```
 

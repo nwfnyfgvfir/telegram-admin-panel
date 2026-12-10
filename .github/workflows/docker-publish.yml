@@ -63,14 +63,16 @@ jobs:
           TG_API_HASH: startup-check-fixture
         run: |
           export PANEL_ADMIN_PASSWORD="$(openssl rand -hex 24)"
-          compose=(docker compose --project-name panel-startup-check -f deploy/compose.yaml)
+          fixture="$(mktemp -d "${RUNNER_TEMP}/panel-startup-check.XXXXXX")"
+          cp deploy/compose.yaml deploy/chromium-seccomp.json "$fixture/"
+          compose=(docker compose --project-name panel-startup-check -f "$fixture/compose.yaml")
           cleanup() {
             status=$?
             if [ "$status" -ne 0 ]; then
               "${compose[@]}" ps -a || true
-              "${compose[@]}" logs --tail=50 panel telegram browser || true
+              "${compose[@]}" logs --tail=50 storage-init panel telegram browser || true
             fi
-            "${compose[@]}" down -v --timeout 3 || true
+            "${compose[@]}" down --timeout 3 || true
             exit "$status"
           }
           trap cleanup EXIT
@@ -104,6 +106,25 @@ jobs:
           if workers:
               raise SystemExit(f"Unreachable workers: { {name: failures[name] for name in workers} }")
           PY
+          "${compose[@]}" exec -T --user 10001:10001 panel conda run --no-capture-output -n telegram-admin-panel python - <<'PY'
+          import asyncio
+
+          from panel.node_runtime import NodeProcesses
+
+          async def verify_node_core():
+              processes = NodeProcesses()
+              identity, running = await processes.acquire({
+                  "id": "startup-fixture", "revision": "1",
+                  "config": {"type": "socks", "server": "127.0.0.1", "server_port": 1080},
+              })
+              await processes.release(identity, running)
+              assert running.process.returncode is not None
+              print("Proxy node core started and stopped")
+
+          asyncio.run(verify_node_core())
+          PY
+          sudo test -s "$fixture/data/panel-data/panel.sqlite3"
+          sudo test -s "$fixture/data/internal-auth/internal.token"
 
           "${compose[@]}" exec -T --user 10001:10001 browser conda run --no-capture-output -n telegram-admin-panel python - <<'PY'
           import asyncio

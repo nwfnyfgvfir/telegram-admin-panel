@@ -95,6 +95,7 @@ class NewAccount(Input):
     name: str = Field(min_length=1, max_length=90)
     grouping: str = Field(max_length=90, default="")
     gateway_id: uuid.UUID | None = None
+    proxy_node_id: uuid.UUID | None = None
 
     @field_validator("name")
     @classmethod
@@ -108,6 +109,7 @@ class AccountPatch(Input):
     name: str | None = Field(min_length=1, max_length=90, default=None)
     grouping: str | None = Field(max_length=90, default=None)
     gateway_id: uuid.UUID | None = None
+    proxy_node_id: uuid.UUID | None = None
     pinned: bool | None = None
 
 

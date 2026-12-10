@@ -13,6 +13,42 @@ x-worker: &worker
   depends_on: [panel]
 
 services:
+  storage-init:
+    image: ${PANEL_IMAGE:?Set PANEL_IMAGE}
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        for name in panel-data telegram-data browser-data internal-auth; do
+          path="/data/$$name"
+          if [ -L "$$path" ]; then
+            echo "Storage directory must not be a symbolic link: $$path" >&2
+            exit 1
+          fi
+          mkdir -p "$$path"
+          owner=$$(stat -c '%u:%g' "$$path")
+          if [ "$$owner" = 10001:10001 ]; then
+            continue
+          fi
+          if [ "$$owner" = 0:0 ]; then
+            entry=$$(find "$$path" -mindepth 1 -maxdepth 1 -printf x -quit)
+            if [ -z "$$entry" ]; then
+              chmod 0700 "$$path"
+              chown 10001:10001 "$$path"
+              continue
+            fi
+          fi
+          echo "Storage directory must be owned by 10001:10001: $$path" >&2
+          exit 1
+        done
+    volumes:
+      - ./data:/data
+
   panel:
     image: ${PANEL_IMAGE:?Set PANEL_IMAGE}
     command: [panel]
@@ -22,6 +58,9 @@ services:
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, SETPCAP]
     security_opt: [no-new-privileges:true]
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
     environment:
       PANEL_MODE: live
       PANEL_DATA_DIR: /data/panel
@@ -42,8 +81,8 @@ services:
     ports:
       - "${PANEL_BIND:-127.0.0.1:8000}:8000"
     volumes:
-      - panel-data:/data/panel
-      - internal-auth:/data/auth
+      - ./data/panel-data:/data/panel
+      - ./data/internal-auth:/data/auth
     networks:
       control:
       workers:
@@ -61,8 +100,8 @@ services:
       PANEL_MAX_ONLINE: ${PANEL_MAX_ONLINE:-32}
       PANEL_UPLOAD_LIMIT_MIB: ${PANEL_UPLOAD_LIMIT_MIB:-4096}
     volumes:
-      - telegram-data:/data/tdlib
-      - internal-auth:/data/auth:ro
+      - ./data/telegram-data:/data/tdlib
+      - ./data/internal-auth:/data/auth:ro
     networks:
       workers:
         ipv4_address: 172.31.149.3
@@ -79,8 +118,8 @@ services:
       PANEL_INTERNAL_TOKEN_FILE: /data/auth/internal.token
       PANEL_MAX_BROWSERS: ${PANEL_MAX_BROWSERS:-4}
     volumes:
-      - browser-data:/data/browser
-      - internal-auth:/data/auth:ro
+      - ./data/browser-data:/data/browser
+      - ./data/internal-auth:/data/auth:ro
     networks:
       workers:
         ipv4_address: 172.31.149.4
@@ -92,9 +131,3 @@ networks:
     ipam:
       config:
         - subnet: 172.31.149.0/28
-
-volumes:
-  panel-data:
-  internal-auth:
-  telegram-data:
-  browser-data:

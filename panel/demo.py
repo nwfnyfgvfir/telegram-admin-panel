@@ -40,6 +40,11 @@ CHAT_FIXTURES = [
 ]
 DEMO_FORUM = 204
 DEMO_TOPICS = {1: "常规", 101: "交互案例"}
+DEMO_USERS = {
+    202: ("陈雨", "chen_yu", False),
+    205: ("周楠", "zhou_nan", False),
+    206: ("示例动图机器人", "gif_demo", True),
+}
 
 
 def seed(store: Store, directory) -> None:
@@ -82,6 +87,8 @@ class DemoRuntime:
         self.archived_chats: set[tuple[str, int]] = set()
         self.pinned_chats: set[tuple[str, int, str]] = set()
         self.unread_chats: set[tuple[str, int]] = set()
+        self.created_chats: dict[tuple[str, int], tuple[str, dict]] = {}
+        self.chat_folders: dict[str, dict[int, dict]] = defaultdict(dict)
         self.stories: dict[tuple[str, int], dict[int, dict]] = defaultdict(dict)
         self.updates: dict[str, list[dict]] = defaultdict(list)
         self.counter = max(chat_id for chat_id, *_ in CHAT_FIXTURES) * 10 + 3
@@ -137,6 +144,10 @@ class DemoRuntime:
             "failure": None, "user": user, "device": tdlib_device(device),
             "cursor": len(self.updates[account_id]), "flood_until": 0,
         }
+        if account["gateway_id"] or account.get("proxy_node_id"):
+            self.active[account_id]["egress"] = {
+                "status": "verified", "ip": "198.51.100.24", "checked_at": time.time(), "reason": None,
+            }
         return copy.deepcopy(self.active[account_id])
 
     async def stop(self, account_id: str) -> None:
@@ -183,8 +194,15 @@ class DemoRuntime:
         history = self.history(account_id, chat_id)
         if method in {"parseMarkdown", "getMarkdownText"}:
             return json.loads(tdjson.td_execute(json.dumps(body).encode()))
-        if method in {"getChats", "searchChats", "searchChatsOnServer"}:
-            ids = [row[0] for row in CHAT_FIXTURES if body.get("query", "").lower() in row[1].lower()]
+        if method in {"getChats", "searchChats", "searchChatsOnServer", "searchPublicChats"}:
+            query = body.get("query", "").casefold()
+            ids = [row[0] for row in CHAT_FIXTURES
+                   if query in row[1].casefold() or row[0] in DEMO_USERS and query in DEMO_USERS[row[0]][1]]
+            if method == "searchPublicChats" and query and any(query in field.casefold() for field in DEMO_USERS[206][:2]):
+                ids.append(206)
+            if method != "searchPublicChats":
+                ids.extend(ident for (owner, ident), (title, _) in self.created_chats.items()
+                           if owner == account_id and ident not in ids and query in title.casefold())
             if method == "getChats":
                 listing = body.get("chat_list", {}).get("@type", "chatListMain")
                 archived = listing == "chatListArchive"
@@ -194,9 +212,13 @@ class DemoRuntime:
             return {"chat_ids": ids}
         if method == "getChat":
             item = next((row for row in CHAT_FIXTURES if row[0] == chat_id), None)
+            title = item[1] if item else DEMO_USERS.get(chat_id, ("演示对话", "", False))[0]
+            category = {"@type": item[4] if item else "chatTypePrivate", "user_id": chat_id if chat_id in DEMO_USERS else 202}
+            if chat_key in self.created_chats:
+                title, category = self.created_chats[chat_key]
             listing = "chatListArchive" if chat_key in self.archived_chats else "chatListMain"
-            return {"@type": "chat", "id": chat_id, "title": item[1] if item else "演示对话",
-                    "unread_count": item[3] if item else 0, "type": {"@type": item[4] if item else "chatTypePrivate", "user_id": 202},
+            return {"@type": "chat", "id": chat_id, "title": title,
+                    "unread_count": item[3] if item else 0, "type": category,
                     "last_message": history[0] if history else None, "permissions": {},
                     "positions": [{"list": {"@type": listing}, "is_pinned": (*chat_key, listing) in self.pinned_chats}],
                     "is_marked_as_unread": chat_key in self.unread_chats,
@@ -333,7 +355,41 @@ class DemoRuntime:
             target = next((item for item in messages if str(item["id"]) == identifier), None)
             return {"chat_id": 201, "message": target}
         if method == "searchPublicChat":
-            return await self.call(account_id, {"@type": "getChat", "chat_id": 201})
+            username = body["username"].casefold()
+            target = next((ident for ident, (_, handle, _) in DEMO_USERS.items() if handle == username), 201)
+            return await self.call(account_id, {"@type": "getChat", "chat_id": target})
+        if method in {"createPrivateChat", "createNewSecretChat", "createNewBasicGroupChat", "createNewSupergroupChat"}:
+            user_id = body.get("user_id")
+            if method == "createPrivateChat":
+                return await self.call(account_id, {"@type": "getChat", "chat_id": user_id})
+            self.counter += 1
+            title = body.get("title") or DEMO_USERS.get(user_id, ("演示会话", "", False))[0]
+            kind = {"createNewSecretChat": "chatTypeSecretChat", "createNewBasicGroupChat": "chatTypeBasicGroup",
+                    "createNewSupergroupChat": "chatTypeSupergroup"}[method]
+            ident = self.counter
+            self.created_chats[(account_id, ident)] = (title, {"@type": kind, "user_id": user_id,
+                                                               "is_channel": body.get("is_channel", False)})
+            if method == "createNewBasicGroupChat":
+                return {"@type": "createdBasicGroupChat", "chat_id": ident}
+            return await self.call(account_id, {"@type": "getChat", "chat_id": ident})
+        if method in {"createChatFolder", "editChatFolder", "getChatFolder", "deleteChatFolder"}:
+            folders = self.chat_folders[account_id]
+            folder_id = body.get("chat_folder_id")
+            if method == "getChatFolder":
+                if folder_id not in folders:
+                    raise HTTPException(404, "没有找到此文件夹")
+                return folders[folder_id]
+            if method == "deleteChatFolder":
+                folders.pop(folder_id, None)
+            else:
+                if folder_id is None:
+                    self.counter += 1
+                    folder_id = self.counter
+                folders[folder_id] = copy.deepcopy(body["folder"])
+            infos = [{"id": ident, "name": folder["name"]} for ident, folder in folders.items()]
+            self.active[account_id]["folders"] = infos
+            self.add_update(account_id, {"@type": "updateChatFolders", "chat_folders": infos})
+            return {"@type": "chatFolderInfo", "id": folder_id, "name": folders[folder_id]["name"]} if folder_id in folders else {"@type": "ok"}
         if method == "checkChatInviteLink":
             return {"title": "演示群组", "member_count": 5, "creates_join_request": False}
         if method == "joinChatByInviteLink":
@@ -471,7 +527,10 @@ class DemoRuntime:
         if method == "getMe":
             return self.active[account_id]["user"]
         if method in {"getUser", "getUserFullInfo"}:
-            return {"id": body["user_id"], "first_name": "陈雨", "bio": {"text": "设计与产品"}}
+            name, handle, bot = DEMO_USERS.get(body["user_id"], ("陈雨", "", False))
+            return {"id": body["user_id"], "first_name": name, "bio": {"text": "设计与产品"},
+                    "usernames": {"active_usernames": [handle] if handle else []},
+                    "type": {"@type": "userTypeBot" if bot else "userTypeRegular", "is_inline": bot}}
         if method == "getActiveSessions":
             device = self.active[account_id].get("device") or self.store.account_device(account_id) or {}
             return {"sessions": [{
@@ -482,8 +541,19 @@ class DemoRuntime:
                 "application_name": "会话工作台",
                 "platform": device.get("system_version", "Demo"),
             }]}
-        if method == "getContacts":
-            return {"user_ids": [202, 205]}
+        if method in {"getContacts", "searchContacts"}:
+            query = body.get("query", "").casefold()
+            return {"user_ids": [ident for ident in (202, 205)
+                                 if any(query in field.casefold() for field in DEMO_USERS[ident][:2])]}
+        if method == "searchChatMembers":
+            query = body.get("query", "").casefold()
+            return {"members": [{"member_id": {"@type": "messageSenderUser", "user_id": ident}}
+                                for ident in (202, 205) if any(query in field.casefold() for field in DEMO_USERS[ident][:2])]}
+        if method == "getChatAdministrators":
+            return {"administrators": [{"user_id": 202}]}
+        if method == "getChatJoinRequests":
+            query = body.get("query", "").casefold()
+            return {"requests": [{"user_id": 205}]} if any(query in field.casefold() for field in DEMO_USERS[205][:2]) else {"requests": []}
         if method == "getPremiumState":
             return {"state": "演示数据", "features": []}
         if method == "getStarTransactions":

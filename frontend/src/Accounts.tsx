@@ -1,10 +1,11 @@
 import { useDeferredValue, useEffect, useState, type FormEvent } from 'react'
 import { Activity, ArrowUpRight, Check, ChevronLeft, ChevronRight, CirclePlus, Layers3, Plus, Radio, Search, Server, Settings2 } from 'lucide-react'
-import { api, errorText, patch, post, type Account, type AccountDetail, type Egress, type Gateway, type Notify, type Workspace } from './api'
+import { api, errorText, patch, post, type Account, type AccountDetail, type Egress, type Gateway, type Notify, type ProxyNode, type Workspace } from './api'
+import { proxyBindings, ProxySelect } from './ProxyNodes'
 import { Avatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill } from './ui'
 
 const PAGE_SIZE = 8
-type AccountFormState = { name: string; grouping: string; gateway_id: string }
+type AccountFormState = { name: string; grouping: string; proxy: string }
 
 export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
   data: Workspace; onOpen: (account: Account) => void; onDetails: (account: Account) => void; onNew: () => void
@@ -19,6 +20,7 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
   const query = useDeferredValue(raw).trim().toLowerCase()
   const groups = [...new Set(data.accounts.map((account) => account.grouping).filter(Boolean))].sort()
   const gateways = new Map(data.gateways.map((gateway) => [gateway.id, gateway]))
+  const nodes = new Map((data.proxy_nodes ?? []).map((node) => [node.id, node]))
   const filtered = data.accounts.filter((account) =>
     (!group || account.grouping === group) && (!status || account.status === status)
     && (!query || [account.name, account.username, account.grouping, account.telegram_name]
@@ -45,7 +47,7 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
   return <>
     <section className="page-title">
       <div>
-        <h1>账号管理</h1><p>查看会话状态、常驻设置和 Resin 出口。</p>
+        <h1>账号管理</h1><p>查看会话状态、常驻设置和代理出口。</p>
         {data.pending_account_cleanups > 0 ? <p role="status">有 {data.pending_account_cleanups} 个已移除账号的服务器数据待清理。</p> : null}
       </div>
       <button className="button primary" onClick={onNew}><Plus size={18} />添加账号</button>
@@ -53,13 +55,14 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
     <div className="metrics">
       <Metric icon={<Layers3 size={20} />} name="账号总数" value={data.accounts.length} note={`容量 ${data.limits.accounts.toLocaleString('zh-CN')} 个`} />
       <Metric icon={<Activity size={20} />} name="在线会话" value={online} note={data.queue ? `${data.queue} 个排队中` : `${pinned} 个设为常驻`} tone="green" />
-      <Metric icon={<Server size={20} />} name="Resin 网关" value={data.gateways.length} note={`${data.accounts.filter((account) => account.gateway_id).length} 个账号已绑定`} tone="amber" />
+      <Metric icon={<Server size={20} />} name="代理出口" value={gateways.size + nodes.size}
+        note={`${data.accounts.filter((account) => account.gateway_id || account.proxy_node_id).length} 个账号已绑定`} tone="amber" />
     </div>
     <section className="panel account-panel">
       <div className="panel-bar">
         <div className="panel-label"><h2>账号列表</h2><span>{filtered.length}</span></div>
         <div className="filters">
-          {selectedIds.length ? <button className="button secondary compact" disabled={!data.gateways.length} onClick={() => setBulk(true)}>绑定网关 · {selectedIds.length}</button> : null}
+          {selectedIds.length ? <button className="button secondary compact" disabled={!gateways.size && !nodes.size} onClick={() => setBulk(true)}>绑定出口 · {selectedIds.length}</button> : null}
           <label className="search-field"><Search size={16} /><input aria-label="搜索账号" placeholder="搜索名称或用户名" value={raw} onChange={(e) => { setRaw(e.target.value); setPage(0) }} /></label>
           <select aria-label="筛选账号分组" value={group} onChange={(e) => { setGroup(e.target.value); setPage(0) }}><option value="">全部分组</option>{groups.map((item) => <option key={item}>{item}</option>)}</select>
           <select aria-label="筛选账号状态" value={status} onChange={(e) => { setStatus(e.target.value); setPage(0) }}>
@@ -72,17 +75,17 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
       {visible.length ? <div className="table-scroll">
         <table>
           <thead><tr><th><span><input aria-label="选择当前页账号" type="checkbox" checked={pageSelected}
-            onChange={(event) => toggle(visible.map((account) => account.id), event.target.checked)} />账号</span></th><th>分组</th><th>会话</th><th>Resin 网关</th><th>出口 IP</th><th className="right">操作</th></tr></thead>
+            onChange={(event) => toggle(visible.map((account) => account.id), event.target.checked)} />账号</span></th><th>分组</th><th>会话</th><th>代理出口</th><th>出口 IP</th><th className="right">操作</th></tr></thead>
           <tbody>{visible.map((account) => {
-            const gateway = account.gateway_id ? gateways.get(account.gateway_id) : null
+            const proxy = account.proxy_node_id ? nodes.get(account.proxy_node_id) : account.gateway_id ? gateways.get(account.gateway_id) : null
             return <tr key={account.id}>
               <td><div className="selectable-profile"><input aria-label={`选择${account.name}`} type="checkbox" checked={selected.has(account.id)}
                 onChange={(event) => toggle([account.id], event.target.checked)} /><button className="profile-cell" onClick={() => onDetails(account)}>
-                <Avatar name={account.name} /><span><strong>{account.name}</strong><small>{account.username ? `@${account.username}` : account.telegram_id ? `ID ${account.telegram_id}` : '尚未授权'}</small></span>
+                <Avatar name={account.name} /><span><strong>{account.name}</strong><small>{account.username ? `@${account.username}` : account.telegram_name || (account.telegram_id ? '已授权' : '尚未授权')}</small></span>
               </button></div></td>
               <td>{account.grouping ? <span className="group-tag">{account.grouping}</span> : <span className="muted">—</span>}</td>
               <td><StatusPill status={account.status} />{account.pinned ? <span className="resident" title="常驻"><Radio size={13} /></span> : null}</td>
-              <td>{gateway ? <span className="gateway-cell"><Server size={15} />{gateway.name}</span> : <span className="muted">未绑定</span>}</td>
+              <td>{proxy ? <span className="gateway-cell"><Server size={15} />{proxy.name}</span> : <span className="muted">未绑定</span>}</td>
               <td><ExitValue route={account.egress} /></td>
               <td><div className="row-actions">
                 <button className="icon-button" title="账号设置" aria-label={`${account.name}的账号设置`} onClick={() => onDetails(account)}><Settings2 size={17} /></button>
@@ -101,7 +104,7 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
         </div>
       </div>
     </section>
-    {bulk ? <BulkEditor ids={selectedIds} gateways={data.gateways} onClose={() => setBulk(false)} onSaved={(updated, unavailable) => {
+    {bulk ? <BulkEditor ids={selectedIds} gateways={data.gateways} nodes={data.proxy_nodes ?? []} onClose={() => setBulk(false)} onSaved={(updated, unavailable) => {
       setBulk(false)
       setSelected(new Set(unavailable))
       onChange()
@@ -110,8 +113,8 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
   </>
 }
 
-function BulkEditor({ ids, gateways, onClose, onSaved }: {
-  ids: string[]; gateways: Gateway[]; onClose: () => void; onSaved: (updated: string[], unavailable: string[]) => void
+function BulkEditor({ ids, gateways, nodes, onClose, onSaved }: {
+  ids: string[]; gateways: Gateway[]; nodes: ProxyNode[]; onClose: () => void; onSaved: (updated: string[], unavailable: string[]) => void
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -121,15 +124,14 @@ function BulkEditor({ ids, gateways, onClose, onSaved }: {
     setBusy(true)
     try {
       const result = await api<{ updated: string[]; unavailable: string[] }>('/bindings', {
-        method: 'PUT', body: JSON.stringify({ account_ids: ids, gateway_id: form.get('gateway_id') }),
+        method: 'PUT', body: JSON.stringify({ account_ids: ids, ...proxyBindings(String(form.get('proxy') ?? '')) }),
       })
       onSaved(result.updated, result.unavailable)
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
-  return <Modal title="批量绑定 Resin" description={`已选择 ${ids.length} 个账号，变更出口时会先关闭这些账号的旧连接。`} onClose={onClose}>
-    <form className="form" onSubmit={submit}><label>Resin 网关<select name="gateway_id" required>
-      {gateways.map((gateway) => <option key={gateway.id} value={gateway.id}>{gateway.name} · {gateway.platform}</option>)}</select></label>
+  return <Modal title="批量绑定出口" description={`已选择 ${ids.length} 个账号，变更出口时会先关闭这些账号的旧连接。`} onClose={onClose}>
+    <form className="form" onSubmit={submit}><ProxySelect gateways={gateways} nodes={nodes} required disabled={busy} />
       <Err message={error} /><div className="modal-actions"><button className="button primary" disabled={busy || !ids.length}>确认绑定</button></div>
     </form>
   </Modal>
@@ -165,11 +167,12 @@ function AccountIdentity({ account }: { account: Account }) {
 
   const device = detail?.device
   const telegramId = detail ? detail.telegram_id : recordedUser
+  const identity = detail ?? account
   return <section className="account-identity" aria-label="账号详情">
     <h3>账号详情</h3>
     <dl className="account-facts">
-      <div className="account-uuid"><dt>账号 UUID</dt><dd><code>{id}</code></dd></div>
-      <div><dt>Telegram 用户 ID</dt><dd>{telegramId ? <code>{telegramId}</code> : '待授权'}</dd></div>
+      <div><dt>Telegram 昵称</dt><dd>{identity.telegram_name || (telegramId ? account.name : '待授权')}</dd></div>
+      {identity.username ? <div><dt>Telegram 用户名</dt><dd>@{identity.username.replace(/^@/, '')}</dd></div> : null}
       {device ? <>
         <div><dt>设备型号</dt><dd>{device.device_model || '未提供'}</dd></div>
         <div><dt>系统版本</dt><dd>{device.system_version || '未提供'}</dd></div>
@@ -179,17 +182,24 @@ function AccountIdentity({ account }: { account: Account }) {
         <div className="account-wide"><dt>浏览器 User-Agent</dt><dd><code>{device.user_agent}</code></dd></div>
       </> : null}
     </dl>
+    <details className="account-identifiers"><summary>查看技术标识</summary>
+      <dl className="account-facts">
+        <div className="account-uuid"><dt>账号 UUID</dt><dd><code>{id}</code></dd></div>
+        {telegramId ? <div><dt>Telegram 用户 ID</dt><dd><code>{telegramId}</code></dd></div> : null}
+      </dl>
+    </details>
     <Err message={error} />
     {device ? <p>{deviceSources[device.source]}</p> : !error ? <p role="status">{detail
       ? '暂时无法读取账号设备指纹' : '正在读取设备指纹…'}</p> : null}
   </section>
 }
 
-export function AccountEditor({ account, gateways, onClose, onSaved, notify }: {
-  account?: Account; gateways: Gateway[]; onClose: () => void; onSaved: () => void; notify: Notify
+export function AccountEditor({ account, gateways, nodes, onClose, onSaved, notify }: {
+  account?: Account; gateways: Gateway[]; nodes: ProxyNode[]; onClose: () => void; onSaved: () => void; notify: Notify
 }) {
   const [form, setForm] = useState<AccountFormState>({
-    name: account?.name ?? '', grouping: account?.grouping ?? '', gateway_id: account?.gateway_id ?? '',
+    name: account?.name ?? '', grouping: account?.grouping ?? '',
+    proxy: account?.proxy_node_id ? `node:${account.proxy_node_id}` : account?.gateway_id ? `resin:${account.gateway_id}` : '',
   })
   const [pinned, setPinned] = useState(account?.pinned ?? false)
   const [route, setRoute] = useState(account?.egress ?? null)
@@ -202,7 +212,7 @@ export function AccountEditor({ account, gateways, onClose, onSaved, notify }: {
     setBusy('save')
     setError('')
     try {
-      const payload = { ...form, gateway_id: form.gateway_id || null }
+      const payload = { name: form.name, grouping: form.grouping, ...proxyBindings(form.proxy) }
       if (account) await patch(`/accounts/${account.id}`, { ...payload, pinned })
       else await post('/accounts', payload)
       onSaved()
@@ -236,12 +246,11 @@ export function AccountEditor({ account, gateways, onClose, onSaved, notify }: {
     <form className="form" onSubmit={save}>
       <label>账号名称<input autoFocus required maxLength={90} placeholder="例如 产品协作" value={form.name} onChange={(e) => field('name', e.target.value)} /></label>
       <label>分组<input maxLength={90} placeholder="可选" value={form.grouping} onChange={(e) => field('grouping', e.target.value)} /></label>
-      <label>Resin 网关<select value={form.gateway_id} onChange={(e) => field('gateway_id', e.target.value)}><option value="">稍后绑定</option>
-        {gateways.map((gateway) => <option value={gateway.id} key={gateway.id}>{gateway.name} · {gateway.platform}</option>)}</select></label>
+      <ProxySelect gateways={gateways} nodes={nodes} value={form.proxy} onChange={(value) => field('proxy', value)} disabled={!!busy} />
       {account ? <>
         <label className="check-line"><input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />常驻接收消息</label>
         <div className="route-readout"><span><ExitValue route={route} /><small>{route?.checked_at ? `核对于 ${dateLabel(route.checked_at)}` : '出口尚未核对'}</small></span>
-          <button className="button secondary compact" type="button" disabled={!!busy || !account.gateway_id} onClick={() => void check()}>{busy === 'route' ? '核对中…' : '检测当前出口'}</button>
+          <button className="button secondary compact" type="button" disabled={!!busy || !(account.gateway_id || account.proxy_node_id)} onClick={() => void check()}>{busy === 'route' ? '核对中…' : '检测当前出口'}</button>
         </div>
       </> : null}
       <Err message={error} />

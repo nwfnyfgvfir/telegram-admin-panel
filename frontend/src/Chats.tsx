@@ -6,6 +6,7 @@ import { canEditCaption, contentText, MessageBubble, RichText, SponsoredCard } f
 import { CloudDraft, draftPath, findDraft, useCloudDraft } from './CloudDraft'
 import { ConnectionLog } from './ConnectionLog'
 import { ConversationRow, PinnedMessages, ScheduledMessages, type ChatPosition, type ConversationAction } from './ConversationTools'
+import { EntityPicker } from './EntityPicker'
 import { MessageContentForm, ReactionPicker } from './MessageExtras'
 import { MessageInfo } from './MessageTools'
 import { ImageCrop, uploadAttachment, VoiceButton } from './MediaTools'
@@ -13,7 +14,7 @@ import { StoryLibrary } from './StoryLibrary'
 import { StickerPicker } from './StickerPicker'
 import { PurchaseWindow } from './PurchaseWindow'
 import { TelegramLogin } from './TelegramLogin'
-import { Avatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill } from './ui'
+import { Avatar, browserLink, dateLabel, Empty, Err, ExitValue, Modal, StatusPill } from './ui'
 
 type Editing = { message: Message; text: string; format: 'plain' | 'markdown'; caption: boolean }
 type MediaType = 'photo' | 'video' | 'audio' | 'document' | 'voice'
@@ -98,6 +99,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const [clipEnd, setClipEnd] = useState('')
   const [media, setMedia] = useState<MediaType>('document')
   const [action, setAction] = useState<'account' | 'chat' | null>(null)
+  const [initialAction, setInitialAction] = useState<string>()
   const [web, setWeb] = useState<WebPage | null>(null)
   const [invoice, setInvoice] = useState<InvoiceSource | null>(null)
   const [mini, setMini] = useState(false)
@@ -129,6 +131,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const [deleteTarget, setDeleteTarget] = useState<Message | null>(null)
   const [sponsored, setSponsored] = useState<SponsoredMessage[]>([])
   const [globalResults, setGlobalResults] = useState<Message[] | null>(null)
+  const [globalNames, setGlobalNames] = useState<Record<string, string>>({})
   const [mobileChat, setMobileChat] = useState(false)
   const [topicId, setTopicId] = useState<number | null>(null)
   const [topics, setTopics] = useState<{ info: { forum_topic_id: number; name: string } }[] | null>(null)
@@ -154,6 +157,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const format = editing?.format ?? cloud.view.value.format
   const replyId = cloud.view.value.reply_id
   const reply = replyId ? history.find((item) => item.id === replyId) : null
+  const historyById = new Map(history.map((message) => [message.id, message]))
   const draftUnavailable = !cloud.view.loaded || cloud.view.unsupported
   const channel = chat?.type.is_channel ?? false
   const lastId = history[0]?.id
@@ -186,7 +190,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     finally { connectionPending.current = false; setConnecting(false) }
   }, [path])
   const initialConnect = useEffectEvent(() => {
-    if (account.status === 'offline' && account.gateway_id) void connect()
+    if (account.status === 'offline' && (account.gateway_id || account.proxy_node_id)) void connect()
   })
   useEffect(() => { initialConnect() }, [])
 
@@ -517,7 +521,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     operation.current = null
   }
 
-  async function openExternal(url: string) {
+  async function openExternal(url: string, allowMiniWrite = false) {
     try {
       const result = await post<LinkResult>(`${path}/links/resolve`, { url })
       if (result.kind === 'external') setWeb(await post<WebPage>(`${path}/web`, { url }))
@@ -533,7 +537,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       else if (result.kind === 'invoice') setInvoice({ slug: result.slug })
       else if (result.kind === 'mini' && result.bot_user_id) {
         setWeb(await post<WebPage>(`${path}/mini-app`, { bot_user_id: result.bot_user_id, short_name: result.short_name,
-          start_parameter: result.start_parameter, chat_id: chatId ?? 0 }))
+          start_parameter: result.start_parameter, chat_id: chatId ?? 0, write_access: allowMiniWrite }))
       } else notify('当前客户端暂未提供此链接类型的操作。', 'error')
       setLink(null)
     } catch (error) { notify(errorText(error), 'error') }
@@ -597,14 +601,39 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   async function searchAll(event: FormEvent) {
     event.preventDefault()
     if (!chatSearch.trim()) return
-    try { setGlobalResults((await api<{ messages: Message[] }>(`${path}/search?query=${encodeURIComponent(chatSearch)}`)).messages) }
+    try {
+      const result = await api<{ messages: Message[]; chat_titles?: Record<string, string> }>(`${path}/search?query=${encodeURIComponent(chatSearch)}`)
+      setGlobalResults(result.messages)
+      setGlobalNames(result.chat_titles ?? {})
+    }
     catch (error) { notify(errorText(error), 'error') }
   }
   async function searchResult(message: Message) {
-    try { selectChat(await api<Chat>(`${path}/chats/${message.chat_id}`)) }
+    try { selectChat(await api<Chat>(`${path}/chats/${message.chat_id}`), message, message.topic_id?.forum_topic_id ?? null) }
     catch (error) { notify(errorText(error), 'error') }
   }
+  async function openQuotedMessage(message: Message) {
+    const target = message.reply_to?.message_id
+    if (!target) return
+    const targetChat = message.reply_to?.chat_id || message.chat_id
+    const view = chatView.current
+    try {
+      const original = (targetChat === chatId ? historyById.get(target) : null)
+        ?? await api<Message>(`${path}/chats/${targetChat}/messages/${target}`)
+      if (chatView.current !== view) return
+      if (targetChat === chatId && (!topicId || original.topic_id?.forum_topic_id === topicId)) {
+        jumpToPin(original)
+      } else {
+        await searchResult(original)
+      }
+    } catch (error) { notify(errorText(error), 'error') }
+  }
   async function botButton(message: Message, row: number, column: number, grant = false, writeAccess = false) {
+    const button = message.reply_markup?.rows?.[row]?.[column]?.type
+    if (button?.['@type'] === 'inlineKeyboardButtonTypeUrl' && button.url) {
+      setLink(button.url)
+      return
+    }
     const activeView = chatView.current
     try {
       const result = await post<{ message?: Message; web?: WebPage; invoice?: InvoiceSource; answer?: { text?: string; url?: string }; login?: { domain: string; request_write_access: boolean } }>(
@@ -674,7 +703,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     {fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
   </button>
   return <>
-    <section className="page-title chat-title"><div><h1>Telegram 对话</h1><p>切换账号，在当前 Resin 出口下收发消息。</p></div>
+    <section className="page-title chat-title"><div><h1>Telegram 对话</h1><p>切换账号，在所选代理出口下收发消息。</p></div>
       <div className="chat-title-actions">
         <button className="button secondary" aria-pressed={state.diagnostics_enabled} disabled={changingDiagnostics} onClick={() => void toggleDiagnostics()}>
           <Terminal size={16} />{state.diagnostics_enabled ? '关闭实时日志' : '开启实时日志'}
@@ -701,20 +730,20 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
           <div className="chat-list-scroll">{globalResults ? <>
             <div className="list-caption"><strong>消息搜索结果</strong><button className="icon-button" aria-label="关闭搜索结果" onClick={() => setGlobalResults(null)}><X size={16} /></button></div>
             {globalResults.length ? globalResults.map((message) => <button className="chat-preview" key={`${message.chat_id}-${message.id}`}
-              onClick={() => void searchResult(message)}><MessageCircle size={17} /><span><strong>{chats.find((candidate) => candidate.id === message.chat_id)?.title ?? message.chat_id}</strong><small>{contentText(message.content)}</small></span></button>)
+              onClick={() => void searchResult(message)}><MessageCircle size={17} /><span><strong>{globalNames[message.chat_id] ?? chats.find((candidate) => candidate.id === message.chat_id)?.title ?? 'Telegram 对话'}</strong><small>{contentText(message.content)}</small></span></button>)
               : <p className="list-caption muted">没有匹配的消息。</p>}
           </> : chats.map((item) => <ConversationRow key={item.id} chat={item} selected={item.id === chatId}
             archived={archived} folder={folder} onOpen={() => selectChat(item)}
             onAction={(next, position) => void runConversationAction(item, next, position)} />)}
           {!globalResults && !chats.length ? <p className="list-caption muted">{archived ? '暂无归档对话' : '暂无匹配的对话'}</p> : null}
           {!globalResults && !query && chats.length >= limit && limit < 100 ? <button className="button secondary compact list-more" onClick={() => setLimit((old) => old + 25)}>加载更多对话</button> : null}</div>
-          <div className="chat-list-foot"><button className="button secondary compact" onClick={() => setAction('account')}><Settings2 size={15} />Telegram 工具</button>
+          <div className="chat-list-foot"><button className="button secondary compact" onClick={() => { setInitialAction(undefined); setAction('account') }}><Settings2 size={15} />Telegram 工具</button>
             <button className="icon-button" aria-label="我的故事" title="我的故事" onClick={() => setStoryLibrary({ label: account.name })}><ImagePlus size={17} /></button>
             <ExitValue route={state.egress} /></div>
         </> : <div className="chat-list-foot"><ExitValue route={state.egress} /></div>}
       </aside>
       <div className="chat-main">
-        {!connected ? <TelegramLogin account={{ ...state, gateway_id: account.gateway_id }} path={path} connecting={connecting} error={connectError} onConnect={connect}
+        {!connected ? <TelegramLogin account={{ ...state, gateway_id: account.gateway_id, proxy_node_id: account.proxy_node_id }} path={path} connecting={connecting} error={connectError} onConnect={connect}
           onSettings={onAccountSettings} onUpdate={setState} /> : chat ? <>
           <div className="chat-heading"><button className="icon-button mobile-back" onClick={() => setMobileChat(false)} aria-label="返回对话列表"><ArrowLeft size={19} /></button>
             <Avatar name={chat.title} small /><div className="chat-heading-name"><h2>{chat.title}</h2><span>{chat.type['@type'] === 'chatTypeSecretChat' ? '秘密聊天' : channel ? '频道' : 'Telegram 对话'}</span></div>
@@ -729,7 +758,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
               <button className="icon-button" aria-label="批量选择消息" aria-pressed={selection !== null}
                 onClick={() => { setSelection(selection ? null : new Set()); batchOperation.current = null }}><ListChecks size={19} /></button>
               {fullscreenControl}
-              <button className="icon-button" aria-label="对话工具" title="对话工具" onClick={() => setAction('chat')}><Ellipsis size={21} /></button></div></div>
+              <button className="icon-button" aria-label="对话工具" title="对话工具" onClick={() => { setInitialAction(undefined); setAction('chat') }}><Ellipsis size={21} /></button></div></div>
           {topics ? <div className="chat-search"><select aria-label="切换话题" value={topicId ?? ''} onChange={(event) => {
             const next = Number(event.target.value) || null
             if (next === topicId) return
@@ -750,6 +779,9 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
               onLink={setLink} onCommand={selection || flooded ? undefined : (command) => void sendCommand(command)}
               onInvoice={setInvoice} onBot={(row, column) => void botButton(message, row, column)}
               onReply={() => beginReply(message)}
+              replyPreview={message.reply_to?.message_id && (!message.reply_to.chat_id || message.reply_to.chat_id === message.chat_id)
+                && historyById.get(message.reply_to.message_id) ? contentText(historyById.get(message.reply_to.message_id)!.content) : undefined}
+              onQuotedReply={message.reply_to?.message_id ? () => void openQuotedMessage(message) : undefined}
               onEdit={() => void beginEdit(message)}
               onReact={(emoji) => void react(message, emoji)} onReactionPicker={() => setReactionPicker(message)}
               onForward={() => setForward(message)} onDelete={() => setDeleteTarget(message)}
@@ -773,7 +805,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
               <button className="icon-button" aria-label="退出消息选择" onClick={() => setSelection(null)}><X size={16} /></button></div> : null}
             {editing || replyId ? <div className="draft-anchor"><span>{editing
               ? `${editing.caption ? '编辑媒体说明' : '编辑'} · ${contentText(editing.message.content).slice(0, 75)}`
-              : `回复 · ${reply ? contentText(reply.content).slice(0, 75) : `消息 ${replyId}`}`}</span>
+              : `回复 · ${reply ? contentText(reply.content).slice(0, 75) : '原消息'}`}</span>
               <button className="icon-button" aria-label="取消回复或编辑" disabled={sending} onClick={() => {
                 if (editing) setEditing(null)
                 else cloud.entry?.change({ reply_id: null })
@@ -844,7 +876,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
             </form>
           </div>
         </> : <div className="chat-placeholder"><Empty title="选择一个 Telegram 对话"><p>从左侧打开私聊、群组或频道。</p></Empty>
-          <div className="placeholder-actions"><button className="button secondary" onClick={() => setAction('account')}><Plus size={16} />发起对话</button>
+          <div className="placeholder-actions"><button className="button secondary" onClick={() => { setInitialAction('new_direct'); setAction('account') }}><Plus size={16} />发起对话</button>
             <button className="button secondary" onClick={() => setMini(true)}><Globe2 size={16} />打开小程序</button>
             <button className="button secondary" onClick={() => setStory(true)}><ImagePlus size={16} />发布故事</button></div></div>}
       </div>
@@ -864,13 +896,14 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       </form>
     </Modal> : null}
     {scheduledChat ? <ScheduledMessages path={path} chat={scheduledChat} onClose={() => setScheduledChat(null)} /> : null}
-    {action ? <AccountTools path={path} scope={action} chatId={chatId ?? null} telegramId={account.telegram_id}
+    {action ? <AccountTools path={path} scope={action} chatId={chatId ?? null} topic={topicId} initialAction={initialAction}
       onClose={() => setAction(null)} onChat={(next) => { setAction(null); setChats((old) => [next, ...old.filter((item) => item.id !== next.id)]); selectChat(next) }}
       onScheduled={chat ? () => { setAction(null); setScheduledChat(chat) } : undefined}
       onMini={() => { setAction(null); setMini(true) }} onStory={() => { setAction(null); setStory(true) }} onLink={setLink}
       onPurchase={() => { setAction(null); setPurchase(true) }}
       onLogout={() => { void post<Account>(`${path}/auth`, { step: 'logout' }).then((value) => { setState(value); setAction(null) }).catch((error: unknown) => notify(errorText(error), 'error')) }} /> : null}
-    {mini ? <MiniAppForm path={path} chatId={chatId ?? null} onOpen={(page) => { setMini(false); setWeb(page) }} onClose={() => setMini(false)} /> : null}
+    {mini ? <MiniAppForm path={path} chatId={chatId ?? null} onOpen={(page) => { setMini(false); setWeb(page) }}
+      onLink={(url, write) => { setMini(false); void openExternal(url, write) }} onClose={() => setMini(false)} /> : null}
     {story ? <StoryForm path={path} onClose={() => setStory(false)} onPosted={() => { setStory(false); notify('故事已提交发布') }} /> : null}
     {storyLibrary ? <StoryLibrary path={path} posterId={storyLibrary.id} posterName={storyLibrary.label} onClose={() => setStoryLibrary(null)} /> : null}
     {purchase ? <PurchaseWindow path={path} onClose={() => setPurchase(false)} onInvoice={(source) => { setPurchase(false); setInvoice(source) }} /> : null}
@@ -896,8 +929,8 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
         }).catch((error: unknown) => notify(errorText(error), 'error'))
       }}>{invite.creates_join_request ? '申请加入' : '加入'}</button></div></Modal> : null}
     {batch === 'forward' ? <Modal title="转发所选消息" onClose={() => setBatch(null)}>
-      <div className="forward-list">{chats.map((item) => <button key={item.id} className="chat-preview" disabled={sending}
-        onClick={() => void submitBatch(item.id)}><Avatar name={item.title} /><strong>{item.title}</strong><ArrowUpRight size={16} /></button>)}</div></Modal> : null}
+      <EntityPicker path={path} kind="chats" label="接收对话" value={[]} disabled={sending} initialOpen
+        onChange={(items) => { if (items[0]) void submitBatch(Number(items[0].value)) }} /></Modal> : null}
     {batch === 'delete' ? <Modal title={`删除 ${selection?.size ?? 0} 条消息`} onClose={() => setBatch(null)}>
       <div className="modal-actions"><button className="button secondary" disabled={sending} onClick={() => void submitBatch()}>仅从自己删除</button>
         <button className="button danger" disabled={sending} onClick={() => void submitBatch(undefined, true)}>为所有人删除</button></div></Modal> : null}
@@ -928,9 +961,12 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     {invoice ? <InvoiceWindow path={path} source={invoice} onClose={() => setInvoice(null)} onWeb={setWeb} notify={notify} /> : null}
     {link ? <Modal title="打开链接" onClose={() => setLink(null)}><p className="external-url">{link}</p>
       <div className="modal-actions"><button className="button secondary" onClick={() => setLink(null)}>取消</button>
-        <button className="button primary" onClick={() => void openExternal(link)}><ArrowUpRight size={16} />打开链接</button></div></Modal> : null}
-    {forward ? <Modal title="转发到对话" onClose={() => setForward(null)}><div className="forward-list">{chats.map((item) => <button key={item.id} className="chat-preview"
-      onClick={() => void mutate(forward, 'forward', item.id)}><Avatar name={item.title} /><strong>{item.title}</strong><ArrowUpRight size={16} /></button>)}</div></Modal> : null}
+        {browserLink(link) ? <a className="button secondary" href={browserLink(link)!} target="_blank" rel="noopener noreferrer"
+          onClick={() => setLink(null)}><ArrowUpRight size={16} />在本机浏览器打开</a> : null}
+        <button className="button primary" onClick={() => void openExternal(link)}><ArrowUpRight size={16} />在面板中打开</button></div></Modal> : null}
+    {forward ? <Modal title="转发到对话" onClose={() => setForward(null)}>
+      <EntityPicker path={path} kind="chats" label="接收对话" value={[]} initialOpen
+        onChange={(items) => { if (items[0]) void mutate(forward, 'forward', Number(items[0].value)) }} /></Modal> : null}
     {deleteTarget ? <Modal title="删除消息" description={contentText(deleteTarget.content).slice(0, 100)} onClose={() => setDeleteTarget(null)}>
       <div className="modal-actions"><button className="button secondary" onClick={() => void mutate(deleteTarget, 'delete', false)}>仅从自己删除</button>
         <button className="button danger" onClick={() => void mutate(deleteTarget, 'delete', true)}>为所有人删除</button></div></Modal> : null}

@@ -287,7 +287,7 @@ ACTIONS = {
     "channel_statistics": Action("getChatStatistics", "查看频道或群组统计", "chat", build=lambda d: {**d, "is_dark": False}),
     "message_statistics": Action("getMessageStatistics", "查看消息统计", "chat", (MESSAGE,), build=lambda d: {**d, "is_dark": False}),
     "story_statistics": Action("getStoryStatistics", "查看故事统计", "chat",
-                              (Field("story_id", "故事 ID", "integer"),), build=lambda d: {**d, "is_dark": False}),
+                              (STORY_ID,), build=lambda d: {**d, "is_dark": False}),
     "story_interactions": Action("getStoryInteractions", "查看自己的故事互动", "account", (
         STORY_ID, Field("query", "搜索观看者", default=""), Field("offset", "分页游标", default=""),
     ), build=lambda d: {**d, "limit": 50}),

@@ -18,6 +18,10 @@ class LimitReached(Exception):
     pass
 
 
+ACCOUNT_SELECT = ("SELECT accounts.*, account_nodes.node_id AS proxy_node_id FROM accounts "
+                  "LEFT JOIN account_nodes ON account_nodes.account_id = accounts.id")
+
+
 class Store:
     def __init__(self, directory: Path, key: bytes) -> None:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -84,6 +88,21 @@ class Store:
                     PRIMARY KEY (account_id, worker)
                 );
                 CREATE INDEX IF NOT EXISTS accounts_by_gateway ON accounts(gateway_id);
+                CREATE TABLE IF NOT EXISTS proxy_nodes (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    protocol TEXT NOT NULL,
+                    host TEXT NOT NULL,
+                    port INTEGER NOT NULL,
+                    revision TEXT NOT NULL,
+                    config_secret BLOB NOT NULL,
+                    last_check TEXT
+                );
+                CREATE TABLE IF NOT EXISTS account_nodes (
+                    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                    node_id TEXT NOT NULL REFERENCES proxy_nodes(id) ON DELETE RESTRICT
+                );
+                CREATE INDEX IF NOT EXISTS accounts_by_node ON account_nodes(node_id);
             """)
         if os.name == "posix":
             self.path.chmod(0o600)
@@ -178,7 +197,65 @@ class Store:
         with self.connection() as db:
             return db.execute("DELETE FROM gateways WHERE id = ?", (gateway_id,)).rowcount == 1
 
-    def create_account(self, name: str, grouping: str, gateway_id: str | None, limit: int) -> dict:
+    def save_proxy_nodes(self, nodes: list[dict]) -> list[dict]:
+        saved = []
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT count(*) FROM proxy_nodes").fetchone()[0] + len(nodes) > 1000:
+                raise LimitReached
+            for node in nodes:
+                identity, revision = str(uuid.uuid4()), uuid.uuid4().hex
+                db.execute("INSERT INTO proxy_nodes VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", (
+                    identity, node["name"], node["config"]["type"], node["host"], node["port"], revision,
+                    self._seal(f"node:{identity}", json.dumps(node["config"])),
+                ))
+                saved.append({"id": identity, "name": node["name"], "protocol": node["config"]["type"],
+                              "host": node["host"], "port": node["port"], "check": None})
+        return saved
+
+    def proxy_nodes(self) -> list[dict]:
+        with self.connection() as db:
+            rows = db.execute("SELECT id, name, protocol, host, port, last_check FROM proxy_nodes ORDER BY name, id")
+            return [self.proxy_node_view(dict(row)) for row in rows]
+
+    def proxy_node(self, identity: str, secrets: bool = False) -> dict | None:
+        with self.connection() as db:
+            row = db.execute("SELECT * FROM proxy_nodes WHERE id = ?", (identity,)).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        secret = result.pop("config_secret")
+        if secrets:
+            result["config"] = json.loads(self._unseal(f"node:{identity}", secret))
+        return self.proxy_node_view(result)
+
+    @staticmethod
+    def proxy_node_view(record: dict) -> dict:
+        last_check = record.pop("last_check", None)
+        return {**record, "check": json.loads(last_check) if last_check else None}
+
+    def update_proxy_node(self, identity: str, name: str, replacement: dict | None) -> bool:
+        with self.connection() as db:
+            if replacement is None:
+                return db.execute("UPDATE proxy_nodes SET name = ? WHERE id = ?", (name, identity)).rowcount == 1
+            return db.execute(
+                "UPDATE proxy_nodes SET name = ?, protocol = ?, host = ?, port = ?, revision = ?, "
+                "config_secret = ?, last_check = NULL WHERE id = ?",
+                (name, replacement["config"]["type"], replacement["host"], replacement["port"], uuid.uuid4().hex,
+                 self._seal(f"node:{identity}", json.dumps(replacement["config"])), identity),
+            ).rowcount == 1
+
+    def record_proxy_check(self, identity: str, revision: str, check: dict) -> bool:
+        with self.connection() as db:
+            return db.execute("UPDATE proxy_nodes SET last_check = ? WHERE id = ? AND revision = ?",
+                              (json.dumps(check), identity, revision)).rowcount == 1
+
+    def delete_proxy_node(self, identity: str) -> bool:
+        with self.connection() as db:
+            return db.execute("DELETE FROM proxy_nodes WHERE id = ?", (identity,)).rowcount == 1
+
+    def create_account(self, name: str, grouping: str, gateway_id: str | None, limit: int, *,
+                       proxy_node_id: str | None = None) -> dict:
         account_id = str(uuid.uuid4())
         now = int(time.time())
         device = generate_device_profile()
@@ -195,6 +272,8 @@ class Store:
                 f"INSERT INTO account_devices (account_id, {columns}, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (account_id, *(device[field] for field in DEVICE_FIELDS), now),
             )
+            if proxy_node_id:
+                db.execute("INSERT INTO account_nodes VALUES (?, ?)", (account_id, proxy_node_id))
         return self.account(account_id)
 
     def account_device(self, account_id: str) -> dict[str, str] | None:
@@ -221,19 +300,26 @@ class Store:
 
     def account(self, account_id: str) -> dict | None:
         with self.connection() as db:
-            row = db.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            row = db.execute(f"{ACCOUNT_SELECT} WHERE accounts.id = ?", (account_id,)).fetchone()
         return dict(row) if row else None
 
     def accounts(self) -> list[dict]:
         with self.connection() as db:
-            return [dict(row) for row in db.execute("SELECT * FROM accounts ORDER BY pinned DESC, created_at, id")]
+            return [dict(row) for row in db.execute(f"{ACCOUNT_SELECT} ORDER BY accounts.pinned DESC, accounts.created_at, accounts.id")]
 
     def update_account(self, account_id: str, values: dict) -> dict | None:
         fields = [key for key in ("name", "grouping", "gateway_id", "pinned") if key in values]
-        if fields:
-            assignments = ", ".join(f"{key} = ?" for key in fields)
+        if fields or "proxy_node_id" in values:
             with self.connection() as db:
-                db.execute(f"UPDATE accounts SET {assignments} WHERE id = ?", (*(values[key] for key in fields), account_id))
+                if fields:
+                    assignments = ", ".join(f"{key} = ?" for key in fields)
+                    db.execute(f"UPDATE accounts SET {assignments} WHERE id = ?", (*(values[key] for key in fields), account_id))
+                if "proxy_node_id" in values:
+                    if node := values["proxy_node_id"]:
+                        db.execute("INSERT INTO account_nodes VALUES (?, ?) ON CONFLICT(account_id) DO UPDATE SET node_id = excluded.node_id",
+                                   (account_id, node))
+                    else:
+                        db.execute("DELETE FROM account_nodes WHERE account_id = ?", (account_id,))
         return self.account(account_id)
 
     def remember_user(self, account_id: str, user: dict) -> None:

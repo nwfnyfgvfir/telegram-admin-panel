@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import httpx
 from socksio.exceptions import ProtocolError
 
+from panel.node_runtime import NodeProcesses, NodeUnavailable, RunningNode
 from panel.store import Store
 
 
@@ -202,6 +203,53 @@ class ResinClient:
         raise InvalidDestination
 
 
+class NodeClient(ResinClient):
+    def __init__(self, processes: NodeProcesses, node: dict, identity: tuple[str, str], running: RunningNode) -> None:
+        super().__init__({"id": node["id"], "host": "127.0.0.1", "port": running.port, "proxy_token": running.password})
+        self.processes = processes
+        self.node = node
+        self.identity = identity
+        self.running = running
+        self.process_lock = asyncio.Lock()
+        self.closed = False
+
+    def username(self, account_id: str | None) -> str:
+        return "account"
+
+    async def ensure_process(self) -> None:
+        async with self.process_lock:
+            if self.closed:
+                raise RouteUnavailable("代理连接已关闭")
+            if self.running.process.returncode is None:
+                return
+            try:
+                identity, running = await self.processes.acquire(self.node)
+            except NodeUnavailable as error:
+                raise RouteUnavailable(str(error)) from None
+            old_identity, old = self.identity, self.running
+            self.identity, self.running = identity, running
+            self.gateway.update(port=running.port, proxy_token=running.password)
+            await self.processes.release(old_identity, old)
+
+    async def dial(self, account_id: str, host: str, port: int):
+        await self.ensure_process()
+        return await super().dial(account_id, host, port)
+
+    async def egress_ip(self, account_id: str | None = None) -> str:
+        await self.ensure_process()
+        return await super().egress_ip(account_id)
+
+    async def resolve(self, account_id: str, host: str) -> tuple[str, int]:
+        await self.ensure_process()
+        return await super().resolve(account_id, host)
+
+    async def close(self) -> None:
+        async with self.process_lock:
+            if not self.closed:
+                self.closed = True
+                await self.processes.release(self.identity, self.running)
+
+
 @dataclass
 class Tunnel:
     incoming: asyncio.StreamWriter | None
@@ -303,7 +351,7 @@ class AccountRoute:
                 return
             try:
                 if await self.resin.egress_ip(self.account_id) != self.exit_ip:
-                    raise RouteUnavailable("Resin 已更换出口，正在等待连接恢复")
+                    raise RouteUnavailable("代理已更换出口，正在等待连接恢复")
                 self.changed_at = time.time()
             except RouteUnavailable as error:
                 self._block(str(error))
@@ -339,9 +387,13 @@ class AccountRoute:
 
     async def close(self) -> None:
         async with self.lock:
+            if self.closed:
+                return
             self.closed = True
             self._abort_tunnels()
             self.ready.set()
+            if isinstance(self.resin, NodeClient):
+                await self.resin.close()
 
 
 class Broker:
@@ -351,6 +403,7 @@ class Broker:
         self.server: asyncio.Server | None = None
         self.monitor_task: asyncio.Task | None = None
         self.clients: set[asyncio.Task] = set()
+        self.node_processes = NodeProcesses()
 
     async def start(self, host: str, port: int) -> None:
         self.server = await asyncio.start_server(self.handle, host, port)
@@ -361,8 +414,32 @@ class Broker:
             self.routes[account_id] = AccountRoute(account_id, ResinClient(gateway))
         return self.routes[account_id]
 
+    async def node_client(self, node: dict) -> NodeClient:
+        try:
+            identity, running = await self.node_processes.acquire(node)
+        except NodeUnavailable as error:
+            raise RouteUnavailable(str(error)) from None
+        return NodeClient(self.node_processes, node, identity, running)
+
+    async def account_route(self, account: dict) -> AccountRoute:
+        identity = account["id"]
+        if current := self.routes.get(identity):
+            return current
+        if node_id := account.get("proxy_node_id"):
+            node = self.store.proxy_node(node_id, secrets=True)
+            if node is None:
+                raise RouteUnavailable("绑定的代理节点不存在")
+            route = AccountRoute(identity, await self.node_client(node))
+            self.routes[identity] = route
+            return route
+        gateway = self.store.gateway(account["gateway_id"], secrets=True) if account.get("gateway_id") else None
+        if gateway is None:
+            raise RouteUnavailable("请先绑定一个代理出口")
+        return self.bind(identity, gateway)
+
     async def reconfigure_gateway(self, gateway_id: str) -> None:
-        routes = [route for route in self.routes.values() if route.resin.gateway["id"] == gateway_id]
+        routes = [route for route in self.routes.values()
+                  if not isinstance(route.resin, NodeClient) and route.resin.gateway["id"] == gateway_id]
         if routes and (gateway := self.store.gateway(gateway_id, secrets=True)):
             await asyncio.gather(*(route.reconfigure(gateway) for route in routes))
 
@@ -382,6 +459,7 @@ class Broker:
         for task in active:
             task.cancel()
         await asyncio.gather(*active, return_exceptions=True)
+        await self.node_processes.stop()
 
     async def watch(self) -> None:
         while True:

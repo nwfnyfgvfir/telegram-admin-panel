@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { CircleCheck, Globe2, Layers3, Pencil, Plus, Server, Trash2 } from 'lucide-react'
 import { api, errorText, post, type Gateway, type Notify, type Workspace } from './api'
-import { Empty, Err, Modal } from './ui'
+import { Empty, Err, ExitValue, Modal } from './ui'
 
-type CheckResult = { state: 'available' | 'unavailable' | 'demo'; message: string }
+type CheckResult = { state: 'available' | 'unavailable' | 'demo'; message: string; ip?: string }
 type GatewayCheck = { connected: true; ip: string } | { connected: false; demo: true }
 
 export function Gateways({ data, onChange, notify }: { data: Workspace; onChange: () => void; notify: Notify }) {
@@ -25,7 +25,7 @@ export function Gateways({ data, onChange, notify }: { data: Workspace; onChange
     try {
       const result = await post<GatewayCheck>(`/gateways/${gateway.id}/check`)
       const status: CheckResult = result.connected
-        ? { state: 'available', message: `代理可用 · 出口 IP ${result.ip}` }
+        ? { state: 'available', message: '代理可用', ip: result.ip }
         : { state: 'demo', message: '请在正式模式执行代理检查' }
       setChecked((old) => ({ ...old, [gateway.id]: status }))
     } catch (error) {
@@ -61,6 +61,7 @@ export function Gateways({ data, onChange, notify }: { data: Workspace; onChange
         </dl>
         {result ? <div role="status" className={`gateway-result ${result.state === 'available' ? 'positive' : result.state === 'unavailable' ? 'negative' : ''}`}>
           {result.state === 'available' ? <CircleCheck size={15} /> : null}{result.message}
+          {result.ip ? <ExitValue route={{ status: 'verified', ip: result.ip }} /> : null}
         </div> : null}
         <div className="gateway-card-actions">
           <button className="button secondary compact" disabled={!!checking} onClick={() => void check(gateway)}>

@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, CircleAlert, Inbox, X } from 'lucide-react'
-import type { Egress, Status } from './api'
+import { api, type Egress, type Status } from './api'
 
 const STATUS: Record<Status, string> = {
   online: '在线', offline: '离线', queued: '排队中',
@@ -55,10 +55,36 @@ export function Err({ message }: { message: string }) {
   return message ? <div className="error-line" role="alert"><CircleAlert size={16} />{message}</div> : null
 }
 
-export function ExitValue({ route }: { route: Egress | null }) {
-  return route?.ip
-    ? <span className={`exit-value ${route.status === 'blocked' ? 'exit-stale' : ''}`}><ArrowUpRight size={13} /><code>{route.ip}</code></span>
-    : <span className="muted">—</span>
+export function browserLink(value: string) {
+  try {
+    const url = new URL(value)
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : null
+  } catch { return null }
+}
+
+const exitLocations = new Map<string, Promise<string | null>>()
+
+function ExitLocation({ ip }: { ip: string }) {
+  const [location, setLocation] = useState<string | null>(null)
+  useEffect(() => {
+    let current = true
+    let lookup = exitLocations.get(ip)
+    if (!lookup) {
+      lookup = api<{ location: string | null }>(`/egress-location?ip=${encodeURIComponent(ip)}`)
+        .then((result) => result.location).catch(() => null)
+      exitLocations.set(ip, lookup)
+      if (exitLocations.size > 256) exitLocations.delete(exitLocations.keys().next().value!)
+    }
+    void lookup.then((value) => { if (current) setLocation(value) })
+    return () => { current = false }
+  }, [ip])
+  return <>{location ? <small className="exit-location" title={location}>{location}</small> : null}</>
+}
+
+export function ExitValue({ route }: { route: Pick<Egress, 'ip' | 'status'> | null }) {
+  return route?.ip ? <span className={`exit-value ${route.status === 'blocked' ? 'exit-stale' : ''}`}>
+    <ArrowUpRight size={13} /><span className="exit-details"><code>{route.ip}</code><ExitLocation key={route.ip} ip={route.ip} /></span>
+  </span> : <span className="muted">—</span>
 }
 
 export function dateLabel(timestamp?: number) {

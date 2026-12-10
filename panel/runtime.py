@@ -144,7 +144,7 @@ class AccountPool:
                 if status == "worker_error":
                     self.record_diagnostic(account, "error", "上次连接在 Telegram 工作进程阶段失败")
                 elif status == "blocked":
-                    self.record_diagnostic(account, "error", "上次连接在 Resin 出口检测阶段失败")
+                    self.record_diagnostic(account, "error", "上次连接在代理出口检测阶段失败")
         elif log := self.diagnostics.pop(account, None):
             log.close()
 
@@ -170,8 +170,8 @@ class AccountPool:
 
     async def enqueue(self, account: dict) -> dict:
         account_id = account["id"]
-        if self.settings.mode == "live" and not account["gateway_id"]:
-            raise HTTPException(409, "请先为账号绑定 Resin")
+        if self.settings.mode == "live" and not (account["gateway_id"] or account.get("proxy_node_id")):
+            raise HTTPException(409, "请先为账号绑定代理出口")
         if account_id in self.active:
             self.active[account_id]["touched"] = time.monotonic()
             return self.snapshot(account_id)
@@ -204,10 +204,7 @@ class AccountPool:
                 return
             try:
                 if self.settings.mode == "live":
-                    gateway = self.store.gateway(account["gateway_id"], secrets=True)
-                    if not gateway:
-                        raise RouteUnavailable("请先为账号绑定 Resin")
-                    route = self.broker.bind(account_id, gateway)
+                    route = await self.broker.account_route(account)
                     self.record_diagnostic(account_id, "info", "正在检查账号的 SOCKS5 出口")
                     await route.probe()
                     self.record_diagnostic(account_id, "info", "SOCKS5 出口检测通过")
@@ -253,6 +250,8 @@ class AccountPool:
             status = "online"
         else:
             status = "connecting"
+        if self.settings.mode == "demo" and status == "online":
+            egress = view.get("egress")
         return {
             "status": status,
             "auth": view["auth"] if view else None,
@@ -289,7 +288,7 @@ class AccountPool:
         if self.settings.mode == "live":
             route = self.broker.routes.get(account_id)
             if not route or route.status == "blocked":
-                raise HTTPException(503, "Resin 出口尚未恢复")
+                raise HTTPException(503, "代理出口尚未恢复")
         return account
 
     async def call(self, account_id: str, body: dict, authorized: bool = True) -> dict:
@@ -394,7 +393,7 @@ class AccountPool:
                 entry = self.active.get(account_id)
                 if (
                     account["pinned"] and not entry and account_id not in self.waiting
-                    and (account["gateway_id"] or self.settings.mode == "demo")
+                    and (account["gateway_id"] or account.get("proxy_node_id") or self.settings.mode == "demo")
                     and now >= self.retries.get(account_id, 0)
                 ):
                     with contextlib.suppress(HTTPException):

@@ -224,10 +224,15 @@ async def get_chat(request: Request, account: AccountId, chat_id: int):
 @router.get("/accounts/{account_id}/search")
 async def global_search(request: Request, account: AccountId, query: str = Query(min_length=1, max_length=200),
                         offset: str = Query("", max_length=2000)):
-    result = await request.app.state.panel.pool.call(
+    pool = request.app.state.panel.pool
+    result = await pool.call(
         account, td("searchMessages", query=query, offset=offset, limit=50, min_date=0, max_date=0),
     )
-    return safe_json(result)
+    identifiers = dict.fromkeys(message["chat_id"] for message in result.get("messages", []))
+    records = await asyncio.gather(*(pool.call(account, td("getChat", chat_id=ident)) for ident in identifiers),
+                                   return_exceptions=True)
+    titles = {chat["id"]: chat["title"] for chat in records if isinstance(chat, dict) and chat.get("title")}
+    return safe_json({**result, "chat_titles": titles})
 
 
 @router.get("/accounts/{account_id}/chats/{chat_id}/history")
@@ -247,6 +252,14 @@ async def history(
     history = await pool.call(account, body)
     items = [item for item in history.get("messages", []) if item["id"] != before]
     return {"items": safe_json(items), "next": items[-1]["id"] if items else None}
+
+
+@router.get("/accounts/{account_id}/chats/{chat_id}/messages/{message_id}")
+async def get_chat_message(request: Request, account: AccountId, chat_id: int, message_id: int):
+    result = await request.app.state.panel.pool.call(account, td("getMessage", chat_id=chat_id, message_id=message_id))
+    if result.get("id") != message_id:
+        raise HTTPException(404, "找不到原消息")
+    return safe_json(result)
 
 
 class ChatPin(Input):
@@ -569,6 +582,7 @@ async def list_actions(request: Request, account: AccountId):
 
 class PerformAction(Input):
     chat_id: int | None = None
+    forum_topic: int | None = None
     values: dict = Field(default_factory=dict)
     confirmed: bool = False
 
@@ -580,7 +594,26 @@ async def perform_action(request: Request, account: AccountId, action_id: str, b
         raise HTTPException(404, "操作不存在")
     if action.confirm and not body.confirmed:
         raise HTTPException(409, "请确认执行此操作")
-    return safe_json(await request.app.state.panel.pool.call(account, action.request(body.values, body.chat_id)))
+    pool = request.app.state.panel.pool
+    values = dict(body.values)
+    if action_id == "stars" and not values.get("user_id"):
+        values["user_id"] = (await pool.call(account, td("getMe")))["id"]
+    command = action.request(values, body.chat_id)
+    if action_id == "folder_edit":
+        original = await pool.call(account, td("getChatFolder", chat_folder_id=command["chat_folder_id"]))
+        changed = command["folder"]
+        if changed["name"]["text"]["text"] == (original.get("name") or {}).get("text", {}).get("text"):
+            changed["name"] = original["name"]
+        if "included_chat_ids" in values:
+            pinned = set(original.get("pinned_chat_ids", []))
+            changed["included_chat_ids"] = [ident for ident in changed.get("included_chat_ids", []) if ident not in pinned]
+        command["folder"] = {**original, **changed}
+    if action_id == "send_inline":
+        command["topic_id"] = topic(body.forum_topic)
+    result = await pool.call(account, command)
+    if action_id == "inline_query" and result.get("inline_query_id") is not None:
+        result = {**result, "inline_query_id": str(result["inline_query_id"])}
+    return safe_json(result)
 
 
 class StoryDraft(Input):
