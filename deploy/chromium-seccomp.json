@@ -697,12 +697,8 @@
 			],
 			"action": "SCMP_ACT_ALLOW",
 			"args": [],
-			"comment": "",
-			"includes": {
-				"caps": [
-					"CAP_SYS_CHROOT"
-				]
-			},
+			"comment": "Chromium uses chroot inside its unprivileged user namespace. The kernel still checks CAP_SYS_CHROOT in that namespace.",
+			"includes": {},
 			"excludes": {}
 		},
 		{

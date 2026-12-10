@@ -105,6 +105,33 @@ jobs:
               raise SystemExit(f"Unreachable workers: { {name: failures[name] for name in workers} }")
           PY
 
+          "${compose[@]}" exec -T --user 10001:10001 browser conda run --no-capture-output -n telegram-admin-panel python - <<'PY'
+          import asyncio
+          import os
+
+          from playwright.async_api import async_playwright
+
+          async def verify_renderer():
+              try:
+                  os.chroot("/")
+              except PermissionError:
+                  pass
+              else:
+                  raise SystemExit("The browser worker has chroot permission outside Chromium's sandbox")
+              async with async_playwright() as playwright:
+                  browser = await playwright.chromium.launch(headless=True, chromium_sandbox=True)
+                  try:
+                      page = await browser.new_page()
+                      await page.set_content("<title>Sandbox smoke check</title>")
+                      assert await page.title() == "Sandbox smoke check"
+                      assert await page.screenshot()
+                  finally:
+                      await browser.close()
+              print("Chromium namespace sandbox rendered a frame")
+
+          asyncio.run(verify_renderer())
+          PY
+
       - name: Build and push image
         uses: docker/build-push-action@v6
         with:
