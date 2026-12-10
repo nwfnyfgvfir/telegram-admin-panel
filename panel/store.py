@@ -18,8 +18,12 @@ class LimitReached(Exception):
     pass
 
 
-ACCOUNT_SELECT = ("SELECT accounts.*, account_nodes.node_id AS proxy_node_id FROM accounts "
-                  "LEFT JOIN account_nodes ON account_nodes.account_id = accounts.id")
+ACCOUNT_SELECT = (
+    "SELECT accounts.*, account_nodes.node_id AS proxy_node_id, account_egress.ip AS checked_exit_ip, "
+    "account_egress.checked_at AS exit_checked_at, account_egress.ip_changes AS exit_ip_changes FROM accounts "
+    "LEFT JOIN account_nodes ON account_nodes.account_id = accounts.id "
+    "LEFT JOIN account_egress ON account_egress.account_id = accounts.id"
+)
 
 
 class Store:
@@ -101,6 +105,12 @@ class Store:
                 CREATE TABLE IF NOT EXISTS account_nodes (
                     account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
                     node_id TEXT NOT NULL REFERENCES proxy_nodes(id) ON DELETE RESTRICT
+                );
+                CREATE TABLE IF NOT EXISTS account_egress (
+                    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                    ip TEXT NOT NULL,
+                    checked_at REAL NOT NULL,
+                    ip_changes INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS accounts_by_node ON account_nodes(node_id);
             """)
@@ -306,6 +316,18 @@ class Store:
     def accounts(self) -> list[dict]:
         with self.connection() as db:
             return [dict(row) for row in db.execute(f"{ACCOUNT_SELECT} ORDER BY accounts.pinned DESC, accounts.created_at, accounts.id")]
+
+    def record_account_egress(self, account_id: str, ip: str) -> dict:
+        with self.connection() as db:
+            check = db.execute("""
+                INSERT INTO account_egress (account_id, ip, checked_at) VALUES (?, ?, ?)
+                ON CONFLICT (account_id) DO UPDATE SET
+                    ip = excluded.ip,
+                    checked_at = excluded.checked_at,
+                    ip_changes = account_egress.ip_changes + (account_egress.ip <> excluded.ip)
+                RETURNING ip, checked_at, ip_changes
+            """, (account_id, ip, time.time())).fetchone()
+            return dict(check)
 
     def update_account(self, account_id: str, values: dict) -> dict | None:
         fields = [key for key in ("name", "grouping", "gateway_id", "pinned") if key in values]

@@ -225,7 +225,10 @@ export function AccountEditor({ account, gateways, nodes, onClose, onSaved, noti
     if (!account) return
     setBusy('route')
     setError('')
-    try { setRoute(await post<Egress>(`/accounts/${account.id}/route`)) }
+    try {
+      setRoute(await post<Egress>(`/accounts/${account.id}/route`))
+      onSaved()
+    }
     catch (error) { setError(errorText(error)) }
     finally { setBusy('') }
   }
@@ -249,7 +252,10 @@ export function AccountEditor({ account, gateways, nodes, onClose, onSaved, noti
       <ProxySelect gateways={gateways} nodes={nodes} value={form.proxy} onChange={(value) => field('proxy', value)} disabled={!!busy} />
       {account ? <>
         <label className="check-line"><input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />常驻接收消息</label>
-        <div className="route-readout"><span><ExitValue route={route} /><small>{route?.checked_at ? `核对于 ${dateLabel(route.checked_at)}` : '出口尚未核对'}</small></span>
+        <div className="route-readout"><span><ExitValue route={route} />
+          <small>{route?.checked_at ? `上次检测 ${dateLabel(route.checked_at)}` : '尚未检测出口'}</small>
+          <small role="status" title="首次检测建立基准，后续检测到不同 IP 时累计一次">已检测到 {route?.ip_changes ?? 0} 次 IP 变化</small>
+        </span>
           <button className="button secondary compact" type="button" disabled={!!busy || !(account.gateway_id || account.proxy_node_id)} onClick={() => void check()}>{busy === 'route' ? '核对中…' : '检测当前出口'}</button>
         </div>
       </> : null}

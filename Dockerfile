@@ -1,4 +1,5 @@
 FROM ghcr.io/sagernet/sing-box:v1.14.8@sha256:7dc4b49550831228d5160ead9acdff7833e5bc3c5ed843723b2adfa6147f765c AS proxy-core
+FROM ghcr.io/xtls/xray-core:26.10.31@sha256:ceabeac03a89d991d2a247361825c1d1d2e9c91cd5dc010f298c7dc0c2f325c9 AS xray-core
 
 FROM condaforge/miniforge3:latest AS build
 
@@ -17,6 +18,8 @@ ENV PYTHONUNBUFFERED=1 PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 WORKDIR /app
 COPY --from=build /opt/conda/envs/telegram-admin-panel /opt/conda/envs/telegram-admin-panel
 COPY --from=proxy-core /usr/local/bin/sing-box /usr/local/bin/sing-box
+COPY --from=xray-core /usr/local/bin/xray /usr/local/bin/xray
+COPY --from=xray-core /usr/local/share/xray/ /usr/local/share/xray/
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 nftables util-linux \
     && conda run --no-capture-output -n telegram-admin-panel python -m playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* \

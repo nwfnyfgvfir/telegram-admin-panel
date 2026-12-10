@@ -108,18 +108,34 @@ jobs:
           PY
           "${compose[@]}" exec -T --user 10001:10001 panel conda run --no-capture-output -n telegram-admin-panel python - <<'PY'
           import asyncio
+          import json
+          from urllib.parse import urlencode
 
           from panel.node_runtime import NodeProcesses
+          from panel.proxy_config import import_nodes
 
           async def verify_node_core():
-              processes = NodeProcesses()
-              identity, running = await processes.acquire({
-                  "id": "startup-fixture", "revision": "1",
-                  "config": {"type": "socks", "server": "127.0.0.1", "server_port": 1080},
+              xhttp = urlencode({
+                  "type": "xhttp",
+                  "mode": "packet-up",
+                  "extra": json.dumps({"downloadSettings": {"address": "127.0.0.1", "port": 1081, "network": "xhttp"}}),
+                  "fm": json.dumps({"tcp": [{"type": "fragment", "settings": {"packets": "1-2", "lengths": ["40-60"]}}]}),
               })
-              await processes.release(identity, running)
-              assert running.process.returncode is not None
-              print("Proxy node core started and stopped")
+              links = (
+                  "socks5://127.0.0.1:1080#SOCKS5",
+                  f"vless://00000000-0000-4000-8000-000000000001@127.0.0.1:1080?{xhttp}#XHTTP",
+              )
+              nodes, errors = import_nodes("\n".join(links))
+              assert not errors and len(nodes) == len(links), errors
+              processes = NodeProcesses()
+              try:
+                  for name, config in nodes:
+                      identity, running = await processes.acquire({"id": name, "revision": "1", "config": config})
+                      await processes.release(identity, running)
+                      assert running.process.returncode is not None
+                      print(f"{name} node core started and stopped")
+              finally:
+                  await processes.stop()
 
           asyncio.run(verify_node_core())
           PY

@@ -144,7 +144,7 @@ class AccountPool:
                 if status == "worker_error":
                     self.record_diagnostic(account, "error", "上次连接在 Telegram 工作进程阶段失败")
                 elif status == "blocked":
-                    self.record_diagnostic(account, "error", "上次连接在代理出口检测阶段失败")
+                    self.record_diagnostic(account, "error", "上次代理连接失败")
         elif log := self.diagnostics.pop(account, None):
             log.close()
 
@@ -204,10 +204,8 @@ class AccountPool:
                 return
             try:
                 if self.settings.mode == "live":
-                    route = await self.broker.account_route(account)
-                    self.record_diagnostic(account_id, "info", "正在检查账号的 SOCKS5 出口")
-                    await route.probe()
-                    self.record_diagnostic(account_id, "info", "SOCKS5 出口检测通过")
+                    self.record_diagnostic(account_id, "info", "正在准备账号的 SOCKS5 代理")
+                    await self.broker.account_route(account)
                 self.record_diagnostic(account_id, "info", "正在连接 Telegram 工作进程")
                 response = await self.runtime.start(
                     account_id, self.store.account_key(account_id, "tdlib"), self.store.account_key(account_id, "socks"), device,
@@ -223,7 +221,7 @@ class AccountPool:
                     self.record_diagnostic(account_id, "error", f"启动会话失败 · {diagnostic_error(error)}")
                 else:
                     self.failures[account_id] = ("blocked", str(error))
-                    self.record_diagnostic(account_id, "error", f"出口检测失败 · {error}")
+                    self.record_diagnostic(account_id, "error", f"配置代理出口失败 · {error}")
                 self.retries[account_id] = time.monotonic() + 30
                 await self.broker.remove(account_id)
                 self.fill()
@@ -234,13 +232,12 @@ class AccountPool:
         entry = self.active.get(account_id)
         view = entry["state"] if entry else None
         route = self.broker.routes.get(account_id)
-        egress = route.snapshot() if route else None
         failure_status, failure_reason = self.failures.get(account_id, ("offline", None))
         if entry is None:
             status = "queued" if account_id in self.waiting else failure_status
         elif view is None:
             status = "connecting"
-        elif egress and egress["status"] == "blocked":
+        elif route and route.status == "blocked":
             status = "blocked"
         elif view.get("failure"):
             status = "worker_error"
@@ -250,13 +247,12 @@ class AccountPool:
             status = "online"
         else:
             status = "connecting"
-        if self.settings.mode == "demo" and status == "online":
-            egress = view.get("egress")
+        egress = view.get("egress") if self.settings.mode == "demo" and status == "online" else None
         return {
             "status": status,
             "auth": view["auth"] if view else None,
             "egress": egress,
-            "reason": (egress or {}).get("reason") or (view or {}).get("failure") or failure_reason,
+            "reason": (route.reason if route else None) or (egress or {}).get("reason") or (view or {}).get("failure") or failure_reason,
             "flood_until": (view or {}).get("flood_until"),
             "diagnostics_enabled": account_id in self.diagnostics,
         }

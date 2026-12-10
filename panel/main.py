@@ -161,7 +161,15 @@ class Panel:
         return account
 
     def account_view(self, account: dict, include_auth: bool = False) -> dict:
+        account = account.copy()
         view = self.pool.snapshot(account["id"])
+        ip = account.pop("checked_exit_ip", None)
+        checked_at = account.pop("exit_checked_at", None)
+        changes = account.pop("exit_ip_changes", None)
+        if ip is not None:
+            blocked = view["status"] == "blocked"
+            view["egress"] = {"status": "blocked" if blocked else "verified", "ip": ip, "checked_at": checked_at,
+                              "ip_changes": changes, "reason": view["reason"] if blocked else None}
         if not include_auth:
             view.pop("auth", None)
         return {**account, **view, "pinned": bool(account["pinned"])}
@@ -474,10 +482,11 @@ async def check_route(request: Request, account: AccountId):
         if not (record["gateway_id"] or record["proxy_node_id"]):
             raise HTTPException(409, "请先绑定代理出口")
         if panel.settings.mode == "demo":
-            return {"ip": "198.51.100.24", "status": "verified", "checked_at": time.time(), "demo": True}
+            return {"ip": "198.51.100.24", "status": "verified", "checked_at": time.time(), "ip_changes": 0, "demo": True}
         try:
             route = await panel.broker.account_route(record)
-            return await route.probe()
+            ip = await route.probe()
+            return {"status": "verified", "reason": None, **panel.store.record_account_egress(account, ip)}
         except RouteUnavailable as error:
             raise HTTPException(502, str(error)) from None
         finally:

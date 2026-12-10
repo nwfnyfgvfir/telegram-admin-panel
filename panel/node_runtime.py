@@ -35,6 +35,31 @@ def core_config(outbound: dict, port: int, password: str) -> dict:
     }
 
 
+def xray_config(node: dict, port: int, password: str) -> dict:
+    config = {
+        "log": {"loglevel": "none", "access": "none"},
+        "inbounds": [{
+            "listen": "127.0.0.1", "port": port, "protocol": "socks",
+            "settings": {"auth": "password", "users": [{"user": "account", "pass": password}]},
+        }],
+    }
+    if "outbound" in node:
+        config["outbounds"] = [node["outbound"]]
+        return config
+    security = node.get("security", "none")
+    stream = {"network": "xhttp", "security": security, "xhttpSettings": node["xhttp"]}
+    if security != "none":
+        stream[f"{security}Settings"] = node["security_settings"]
+    if "finalmask" in node:
+        stream["finalmask"] = node["finalmask"]
+    config["outbounds"] = [{
+        "protocol": "vless", "streamSettings": stream,
+        "settings": {"address": node["server"], "port": node["server_port"], "id": node["uuid"],
+                     "flow": node.get("flow", ""), "encryption": node.get("encryption", "none")},
+    }]
+    return config
+
+
 async def stop_process(process: asyncio.subprocess.Process) -> None:
     if process.returncode is not None:
         return
@@ -83,9 +108,11 @@ class NodeProcesses:
         await asyncio.gather(*(stop_process(process) for process in processes))
 
     async def start(self, config: dict) -> RunningNode:
-        executable = shutil.which("sing-box")
+        uses_xray = config["type"] == "vless-xhttp" or "outbound" in config
+        core = "xray" if uses_xray else "sing-box"
+        executable = shutil.which(core)
         if executable is None:
-            raise NodeUnavailable("服务器缺少 sing-box 节点内核，请使用包含内核的镜像")
+            raise NodeUnavailable(f"服务器缺少 {core} 节点内核，请使用包含内核的镜像")
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
@@ -95,7 +122,8 @@ class NodeProcesses:
         try:
             with tempfile.TemporaryDirectory(prefix="workspace-proxy-") as directory:
                 path = Path(directory) / "node.json"
-                path.write_text(json.dumps(core_config(config, port, password)), encoding="utf-8")
+                build_config = xray_config if uses_xray else core_config
+                path.write_text(json.dumps(build_config(config, port, password)), encoding="utf-8")
                 process = await asyncio.create_subprocess_exec(
                     executable, "run", "-c", str(path), stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL, stdin=asyncio.subprocess.DEVNULL,

@@ -64,6 +64,7 @@ services:
         condition: service_completed_successfully
     environment:
       PANEL_MODE: live
+      PANEL_ACCESS_LOGS: "${PANEL_ACCESS_LOGS:-0}"
       PANEL_DATA_DIR: /data/panel
       PANEL_MASTER_KEY: ${PANEL_MASTER_KEY:-}
       PANEL_MASTER_KEY_FILE: /data/panel/master.key
@@ -93,6 +94,7 @@ services:
     command: [telegram]
     environment:
       TD_DATA_DIR: /data/tdlib
+      PANEL_ACCESS_LOGS: "${PANEL_ACCESS_LOGS:-0}"
       TG_API_ID: ${TG_API_ID:?Set TG_API_ID}
       TG_API_HASH: ${TG_API_HASH:?Set TG_API_HASH}
       TG_TEST_DC: ${TG_TEST_DC:-0}
@@ -115,6 +117,7 @@ services:
     shm_size: 512m
     environment:
       BROWSER_DATA_DIR: /data/browser
+      PANEL_ACCESS_LOGS: "${PANEL_ACCESS_LOGS:-0}"
       PANEL_INTERNAL_TOKEN: ${PANEL_INTERNAL_TOKEN:-}
       PANEL_INTERNAL_TOKEN_FILE: /data/auth/internal.token
       PANEL_MAX_BROWSERS: ${PANEL_MAX_BROWSERS:-4}

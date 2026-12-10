@@ -5,8 +5,7 @@ umask 077
 case "${1:-panel}" in
   panel)
     exec setpriv --reuid=10001 --regid=10001 --clear-groups --bounding-set=-all --no-new-privs \
-      conda run --no-capture-output -n telegram-admin-panel python -m uvicorn panel.main:app \
-      --host 0.0.0.0 --port 8000 --no-proxy-headers
+      conda run --no-capture-output -n telegram-admin-panel python -m panel.server panel.main:app 8000
     ;;
   telegram) module=panel.td_service; port=8001 ;;
   browser) module=panel.browser_service; port=8002 ;;
@@ -39,5 +38,4 @@ EOF
 
 export PANEL_WORKER_EGRESS_READY=1
 exec setpriv --reuid=10001 --regid=10001 --clear-groups --bounding-set=-all --no-new-privs \
-  conda run --no-capture-output -n telegram-admin-panel python -m uvicorn "$module:app" \
-  --host 0.0.0.0 --port "$port" --no-proxy-headers
+  conda run --no-capture-output -n telegram-admin-panel python -m panel.server "$module:app" "$port"

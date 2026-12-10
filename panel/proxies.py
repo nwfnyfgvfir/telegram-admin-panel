@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field, field_validator
 
 from panel.http import Input
-from panel.proxy_config import InvalidNode, address, import_nodes, node_endpoint, validate_outbound
+from panel.proxy_config import InvalidNode, address, import_nodes, node_endpoint, replace_node_endpoint
 from panel.resin import RouteUnavailable
 from panel.store import LimitReached
 
@@ -93,11 +93,7 @@ async def edit_node(request: Request, node_id: uuid.UUID, body: NodeEdit):
             elif body.host is not None or body.port is not None:
                 host = address(body.host) if body.host is not None else node["host"]
                 port = body.port if body.port is not None else node["port"]
-                if config["type"] == "wireguard":
-                    config = {**config, "peers": [{**config["peers"][0], "address": host, "port": port}]}
-                else:
-                    config = {**config, "server": host, "server_port": port}
-                config = validate_outbound(config)
+                config = replace_node_endpoint(config, host, port)
         except (ValueError, UnicodeError) as error:
             raise HTTPException(422, str(error) if isinstance(error, InvalidNode) else "节点参数格式有误") from None
         replacement = node_record(body.name, config) if config != node["config"] else None

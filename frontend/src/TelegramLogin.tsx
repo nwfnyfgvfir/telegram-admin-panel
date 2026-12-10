@@ -43,7 +43,7 @@ export function TelegramLogin({ account, path, connecting, error, onConnect, onS
   return <div className="auth-stage">
     <div className="empty-mark"><LockKeyhole size={23} /></div>
     <h2>{paused ? '会话已暂停' : '登录 Telegram'}</h2>
-    <p>{account.reason || (account.gateway_id || account.proxy_node_id ? '先确认账号出口，再完成 Telegram 授权。' : '登录前需要为此账号绑定代理出口。')}</p>
+    <p>{account.reason || (account.gateway_id || account.proxy_node_id ? '通过所选代理连接 Telegram，按提示完成授权。' : '登录前需要为此账号绑定代理出口。')}</p>
     <Err message={failure || error} />
     {ready || scanning || needsVerification ? <div className="auth-methods" role="group" aria-label="登录方式">
       <button className={`button ${scanning ? 'secondary' : 'primary'}`} type="button" aria-pressed={!scanning} disabled={busy}

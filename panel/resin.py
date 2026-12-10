@@ -95,12 +95,9 @@ async def copy_streams(
     left_writer: asyncio.StreamWriter,
     right_reader: asyncio.StreamReader,
     right_writer: asyncio.StreamWriter,
-    ready: asyncio.Event | None = None,
 ) -> None:
     async def copy(source: asyncio.StreamReader, target: asyncio.StreamWriter) -> None:
         while data := await source.read(65536):
-            if ready:
-                await ready.wait()
             if target.is_closing():
                 return
             target.write(data)
@@ -266,17 +263,11 @@ class AccountRoute:
         self.account_id = account_id
         self.resin = resin
         self.lock = asyncio.Lock()
-        self.ready = asyncio.Event()
         self.tunnels: dict[asyncio.StreamWriter, Tunnel] = {}
         self.cache: dict[str, tuple[str, float]] = {}
-        self.exit_ip: str | None = None
-        self.changed_at: float | None = None
         self.status = "pending"
         self.reason: str | None = None
         self.closed = False
-
-    def snapshot(self) -> dict:
-        return {"status": self.status, "ip": self.exit_ip, "checked_at": self.changed_at, "reason": self.reason}
 
     async def destination(self, host: str, port: int) -> str:
         if not 1 <= port <= 65535:
@@ -303,76 +294,39 @@ class AccountRoute:
             tunnel.abort()
         self.tunnels.clear()
 
-    def _verify(self, exit_ip: str) -> None:
-        if self.exit_ip != exit_ip:
-            self._abort_tunnels()
-        self.exit_ip = exit_ip
-        self.changed_at = time.time()
-        self.status = "verified"
-        self.reason = None
-
-    def _block(self, reason: str) -> None:
-        self._abort_tunnels()
-        self.status = "blocked"
-        self.reason = reason
-
     async def open(self, host: str, port: int, downstream: asyncio.StreamWriter | None = None):
         async with self.lock:
             if self.closed:
                 raise RouteUnavailable("账号代理已关闭")
-            self.ready.clear()
-            writer = None
             try:
                 async with asyncio.timeout(15):
                     target = await self.destination(host, port)
                     reader, writer = await self.resin.dial(self.account_id, target, port)
-                    self._verify(await self.resin.egress_ip(self.account_id))
-                    self.tunnels[writer] = Tunnel(downstream, writer)
-                    return reader, writer
-            except InvalidDestination:
-                raise
             except (RouteUnavailable, OSError, asyncio.IncompleteReadError) as error:
-                if writer:
-                    writer.close()
-                reason = str(error) if isinstance(error, RouteUnavailable) else "Resin 连接中断"
-                self._block(reason)
+                reason = str(error) if isinstance(error, RouteUnavailable) else "代理连接失败"
+                if not self.tunnels:
+                    self.status = "blocked"
+                    self.reason = reason
                 raise RouteUnavailable(reason) from None
-            except asyncio.CancelledError:
-                if writer:
-                    writer.close()
-                self._abort_tunnels()
-                raise
-            finally:
-                self.ready.set()
-
-    async def monitor(self) -> None:
-        async with self.lock:
-            if not self.tunnels or self.closed:
-                return
-            try:
-                if await self.resin.egress_ip(self.account_id) != self.exit_ip:
-                    raise RouteUnavailable("代理已更换出口，正在等待连接恢复")
-                self.changed_at = time.time()
-            except RouteUnavailable as error:
-                self._block(str(error))
+            self.status = "connected"
+            self.reason = None
+            self.tunnels[writer] = Tunnel(downstream, writer)
+            return reader, writer
 
     def release(self, writer: asyncio.StreamWriter) -> None:
         self.tunnels.pop(writer, None)
         writer.close()
 
-    async def probe(self) -> dict:
+    async def probe(self) -> str:
         async with self.lock:
             if self.closed:
                 raise RouteUnavailable("账号代理已关闭")
-            self.ready.clear()
-            try:
-                self._verify(await self.resin.egress_ip(self.account_id))
-            except RouteUnavailable as error:
-                self._block(str(error))
-                raise
-            finally:
-                self.ready.set()
-            return self.snapshot()
+            client = self.resin
+        exit_ip = await client.egress_ip(self.account_id)
+        async with self.lock:
+            if self.closed or self.resin is not client:
+                raise RouteUnavailable("代理出口已变更，请重新检测")
+        return exit_ip
 
     async def reconfigure(self, gateway: dict) -> None:
         async with self.lock:
@@ -382,7 +336,7 @@ class AccountRoute:
             self._abort_tunnels()
             self.cache.clear()
             self.resin = ResinClient(gateway)
-            self.exit_ip = self.changed_at = self.reason = None
+            self.reason = None
             self.status = "pending"
 
     async def close(self) -> None:
@@ -391,7 +345,6 @@ class AccountRoute:
                 return
             self.closed = True
             self._abort_tunnels()
-            self.ready.set()
             if isinstance(self.resin, NodeClient):
                 await self.resin.close()
 
@@ -401,13 +354,11 @@ class Broker:
         self.store = store
         self.routes: dict[str, AccountRoute] = {}
         self.server: asyncio.Server | None = None
-        self.monitor_task: asyncio.Task | None = None
         self.clients: set[asyncio.Task] = set()
         self.node_processes = NodeProcesses()
 
     async def start(self, host: str, port: int) -> None:
         self.server = await asyncio.start_server(self.handle, host, port)
-        self.monitor_task = asyncio.create_task(self.watch())
 
     def bind(self, account_id: str, gateway: dict) -> AccountRoute:
         if account_id not in self.routes:
@@ -450,21 +401,14 @@ class Broker:
     async def stop(self) -> None:
         if self.server:
             self.server.close()
-            await self.server.wait_closed()
-        if self.monitor_task:
-            self.monitor_task.cancel()
-            await asyncio.gather(self.monitor_task, return_exceptions=True)
         await asyncio.gather(*(self.remove(account_id) for account_id in list(self.routes)))
         active = list(self.clients)
         for task in active:
             task.cancel()
         await asyncio.gather(*active, return_exceptions=True)
+        if self.server:
+            await self.server.wait_closed()
         await self.node_processes.stop()
-
-    async def watch(self) -> None:
-        while True:
-            await asyncio.sleep(5)
-            await asyncio.gather(*(route.monitor() for route in list(self.routes.values())))
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
@@ -504,7 +448,7 @@ class Broker:
                 upstream_reader, upstream_writer = await route.open(host, port, writer)
                 writer.write(SUCCEEDED)
                 await writer.drain()
-            await copy_streams(reader, writer, upstream_reader, upstream_writer, route.ready)
+            await copy_streams(reader, writer, upstream_reader, upstream_writer)
         except (OSError, RouteUnavailable, InvalidDestination, asyncio.IncompleteReadError, UnicodeError):
             if not authenticating and upstream_writer is None and not writer.is_closing():
                 writer.write(FAILED)

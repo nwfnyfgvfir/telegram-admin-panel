@@ -73,7 +73,7 @@ chmod 600 .env
 
 ```dotenv
 # 预构建 GHCR 镜像地址与版本标签
-PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.8
+PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.9
 
 # 对外访问的 HTTPS 域名（不要加 https://，也不要带路径；如使用非 443 端口写 panel.example.com:8443）
 # 必须与 Nginx 的对外访问地址一致，否则登录和 WebSocket 会因 Origin 校验被拒
@@ -98,6 +98,7 @@ TG_API_HASH=0123456789abcdef0123456789abcdef
 PANEL_MAX_ONLINE=32
 PANEL_MAX_BROWSERS=4
 PANEL_UPLOAD_LIMIT_MIB=4096
+PANEL_ACCESS_LOGS=0
 TG_TEST_DC=0
 ```
 
@@ -208,8 +209,10 @@ curl https://panel.example.com/api/health
 
 1. **登录管理面板**：浏览器打开 `https://<你的 PANEL_DOMAIN>`，使用 `.env` 中的 `PANEL_ADMIN_USERNAME` 与 `PANEL_ADMIN_PASSWORD` 登录。
 2. **配置代理出口**：
-   - 进入 **「代理节点池」→「导入节点」**，每行粘贴一条分享链接，也可粘贴 Base64 订阅正文或 sing-box JSON。支持 VMess、VLESS、Shadowsocks、Trojan、SOCKS5、HTTP(S)、Hysteria、Hysteria 2、TUIC、AnyTLS、SSH 和 NaiveProxy。Snell 和单对端 WireGuard 可通过 sing-box JSON 导入。节点需使用内核支持的传输和认证参数。
+   - 进入 **「代理节点池」→「导入节点」**，每行粘贴一条分享链接，也可粘贴 Base64 订阅正文、Xray 的 JSON、JSONC、YAML、TOML，或 sing-box JSON。Xray 配置可提供一个出站、出站列表，或含 `outbounds` 的配置文件。面板提取独立代理出站，使用自己的账号中继。
+   - 镜像中的 Xray-core 支持导入 VLESS、VMess、Shadowsocks、Trojan、SOCKS、HTTP、Hysteria 2、WireGuard 与 MASQUE 原生出站。节点池也支持 sing-box 的 Hysteria、TUIC、AnyTLS、SSH、NaiveProxy 和 Snell 等协议。配置需与所用内核版本匹配，文件引用、脚本以及依赖其他出站的代理链需在节点提供方侧处理。
    - 点击 **「检测出口」**，查看经该节点发出 HTTPS 请求后的公网出口 IP 和请求耗时。点击 **「编辑」** 可改名称、服务器或端口，也可粘贴新的连接配置。
+   - VLESS + XHTTP 的独立下载端点由分享链接 `extra.downloadSettings` 或 Xray 配置声明。使用 `auto`、`packet-up` 或 `stream-up`。分享链接的 `fm` 对应出站 `streamSettings.finalmask`，下载端点也可配置自己的 `finalmask`。
    - 进入左侧 **「Resin 网关」**，填写 SOCKS5 主机、端口、Platform 和代理令牌。点击 **「检测代理」**，面板会经过代理发出 HTTPS 请求并显示出口 IP。
    - 点击网关卡片上的 **「编辑」** 可更新配置。编辑时令牌留空会继续使用已保存的值。代理连接参数变更后，绑定账号的旧代理连接会关闭，并在下次连接时使用新配置。
    - 若 Resin 运行在同一台宿主机上，主机地址可填 `host.docker.internal`（需确保 Resin 监听地址允许 Docker 网桥访问，而不仅是 `127.0.0.1`）。
@@ -217,8 +220,8 @@ curl https://panel.example.com/api/health
    - 在 **「账号管理」** 中添加账号，在 **「代理出口」** 按名称选择一个节点或 Resin 网关。编辑账号和批量绑定也可更换出口。Telegram 会话和隔离浏览器共用该出口。
    - 确认移除账号后，账号会从列表中消失，代理连接随即关闭。面板在后台清理服务器上的授权库和网页数据，并在账号管理页显示待清理的账号数量。工作进程恢复后，面板会自动重试清理。
 4. **登录 Telegram**：
-   - 点击账号右侧 **「打开」**，等待出口租约核对后，用官方客户端扫描二维码，或按提示完成手机号验证码、邮箱和两步验证。
-   - 在 **「Telegram 对话」** 右上角点击 **「开启实时日志」**，可以查看当前账号的出口检测、工作进程连接和授权结果。日志默认关闭，关闭时清空已采集的记录。
+   - 点击账号右侧 **「打开」**，连接后用官方客户端扫描二维码，或按提示完成手机号验证码、邮箱和两步验证。
+   - 在 **「Telegram 对话」** 右上角点击 **「开启实时日志」**，可以查看代理连接、工作进程和授权结果。日志默认关闭，关闭时清空已采集的记录。
    - 需要持续在线接收消息的账号可勾选 **「常驻接收消息」**。
 5. **开启闭页推送（可选）**：
    - 在正式 HTTPS 地址下，点击右上角铃铛图标开启 **「闭页推送」** 并授予浏览器通知权限。关闭页面后仍可接收常驻账号新消息提醒，点击通知可跳转对应账号；订阅随当前 8 小时管理员会话有效。
@@ -244,7 +247,7 @@ conda run -n telegram-admin-panel docker compose ps
 
 | 变量名 | 必填 | 格式与校验要求 | 说明与注意事项 |
 | --- | --- | --- | --- |
-| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.8` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
+| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.9` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
 | `PANEL_DOMAIN` | 是 | 对外 HTTPS 主机名（如 `panel.example.com` 或 `panel.example.com:8443`） | 生成 `PANEL_PUBLIC_ORIGIN=https://<PANEL_DOMAIN>` 用于 Origin 校验与 Web Push。必须与外部 Nginx 对外地址一致，**不要**加 `https://` 或路径 |
 | `PANEL_BIND` | 否 | `<IP>:<端口>`（默认 `127.0.0.1:8000`） | `panel` 容器映射到宿主机的监听地址。默认仅监听本机回环供本机 Nginx 反代；如端口冲突可改为 `127.0.0.1:8080` |
 | `PANEL_ADMIN_USERNAME` | 否 | 字符串（默认 `admin`） | 面板管理员登录用户名 |
@@ -256,6 +259,7 @@ conda run -n telegram-admin-panel docker compose ps
 | `PANEL_MAX_ONLINE` | 否 | 正整数（默认 `32`） | 同时在线的 TDLib 会话上限，超出进入排队 |
 | `PANEL_MAX_BROWSERS` | 否 | 正整数（默认 `4`） | 同时运行的隔离 Chromium 实例上限，超出排队 |
 | `PANEL_UPLOAD_LIMIT_MIB` | 否 | 正整数（默认 `4096`） | 单文件上传大小上限（MiB） |
+| `PANEL_ACCESS_LOGS` | 否 | `0` 或 `1`（默认 `0`） | 控制三个容器的 HTTP 访问日志。默认保留 4xx、5xx 和服务启动、警告、异常日志。调试时设为 `1` 并重新创建服务容器，记录全部 HTTP 请求 |
 | `TG_TEST_DC` | 否 | `0` 或 `1`（默认 `0`） | 设为 `1` 时连接 Telegram 测试数据中心；正式使用保持 `0` |
 
 ---
@@ -267,12 +271,12 @@ conda run -n telegram-admin-panel docker compose ps
 ### 发布新版本镜像
 
 ```bash
-git tag v0.1.8
-git push origin v0.1.8
+git tag v0.1.9
+git push origin v0.1.9
 ```
 
 推送后工作流会自动生成并推送以下标签：
-- 稳定语义化版本（如 `v0.1.8`）：同时推送 `v0.1.8`、`0.1.8`、`0.1` 与 `latest`；
+- 稳定语义化版本（如 `v0.1.9`）：同时推送 `v0.1.9`、`0.1.9`、`0.1` 与 `latest`；
 - 预发布版本（如 `v0.1.0-rc.1`）：推送 `v0.1.0-rc.1` 与 `0.1.0-rc.1`（不覆盖 `latest`）；
 - 也可在 GitHub 仓库的 **Actions → Publish Docker image to GHCR** 页面点击 **Run workflow** 手动触发构建（生成 `sha-<commit>` 标签）。
 
@@ -359,7 +363,8 @@ conda run --no-capture-output -n telegram-admin-panel python -m uvicorn panel.ma
 
 ### 出口、指纹与容量
 
-- **Resin 粘性出口**：账号首次发起 Telegram 连接前已持久化 UUID，并以 `Platform.<UUID>` 连接 Resin。TDLib 与 Chromium 只能经账号 SOCKS5 中继访问外网。中继使用同一代理身份请求 HTTPS 出口检测地址，检测失败或观测到出口 IP 变更时关闭旧连接。
+- **账号代理出口**：TDLib 和 Chromium 的连接经账号 SOCKS5 中继转发。绑定 Resin 时使用 `Platform.<UUID>` 代理身份。出口变化时，仍可用的连接继续转发，新连接使用所选代理当前提供的出口。
+- **出口 IP 检测**：点击账号设置里的 **「检测当前出口」** 发起 HTTPS 请求，查看上次检测的公网 IP 和累计变化次数。首次成功检测建立基准，后续成功检测到不同的 IP 时加一。计数保存在账号数据中。
 - **账号级设备资料**：新账号保存面板名称、部署环境的系统版本、面板版本和 `zh-hans` 系统语言。隔离浏览器独立保存自己的 `User-Agent` 和 `zh-CN` 语言。账号保存的资料会在后续登录、重连和重启后复用。登录设备页的 `platform` 来自 Telegram 返回的会话记录。Telegram 返回 `FLOOD_WAIT` 时按服务端要求暂停写入。 [Telegram 设备字段](https://core.telegram.org/method/initConnection) · [Telegram 会话字段](https://core.telegram.org/constructor/authorization) · [Telegram 限流](https://core.telegram.org/api/errors)
 - **容量与隐私边界**：默认容量为 1,000 个账号、32 个并发在线会话和 4 个并发隔离浏览器，实际并发受服务器配置、活跃度和媒体体积影响。密聊加密端点位于自托管服务中；Web Push 使用从主密钥派生的稳定 VAPID 密钥且仅投递账号/对话标识与静音状态（[RFC 8291](https://www.rfc-editor.org/rfc/rfc8291.html)）；小程序设备与安全存储按面板账号、Telegram 用户、机器人与来源隔离加密保存（[Telegram Web 事件](https://core.telegram.org/api/web-events)）。
 

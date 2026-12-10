@@ -4,9 +4,14 @@ import { api, errorText, post, type Gateway, type Notify, type ProxyCheck, type 
 import { dateLabel, Empty, Err, ExitValue, Modal } from './ui'
 
 const PROTOCOL_LABELS: Record<string, string> = {
-  vmess: 'VMess', vless: 'VLESS', shadowsocks: 'Shadowsocks', trojan: 'Trojan', socks: 'SOCKS5',
+  vmess: 'VMess', vless: 'VLESS', 'vless-xhttp': 'VLESS + XHTTP', shadowsocks: 'Shadowsocks', trojan: 'Trojan', socks: 'SOCKS5',
   http: 'HTTP(S)', hysteria: 'Hysteria', hysteria2: 'Hysteria 2', tuic: 'TUIC', anytls: 'AnyTLS',
-  ssh: 'SSH', naive: 'NaiveProxy', wireguard: 'WireGuard', snell: 'Snell',
+  ssh: 'SSH', naive: 'NaiveProxy', wireguard: 'WireGuard', snell: 'Snell', masque: 'MASQUE',
+}
+
+function protocolLabel(protocol: string) {
+  const label = protocol.replace(/^xray-/, '')
+  return PROTOCOL_LABELS[label] || label
 }
 
 export function proxyBindings(value: string) {
@@ -22,7 +27,7 @@ export function ProxySelect({ gateways, nodes, value, onChange, required, disabl
     disabled={disabled} required={required}>
     <option value="">{required ? '请选择出口' : '稍后绑定'}</option>
     {nodes.length ? <optgroup label="代理节点池">{nodes.map((node) =>
-      <option key={node.id} value={`node:${node.id}`}>{node.name} · {PROTOCOL_LABELS[node.protocol] || node.protocol}</option>)}</optgroup> : null}
+      <option key={node.id} value={`node:${node.id}`}>{node.name} · {protocolLabel(node.protocol)}</option>)}</optgroup> : null}
     {gateways.length ? <optgroup label="Resin 网关">{gateways.map((gateway) =>
       <option key={gateway.id} value={`resin:${gateway.id}`}>{gateway.name} · {gateway.platform}</option>)}</optgroup> : null}
   </select></label>
@@ -87,7 +92,7 @@ export function ProxyNodes({ data, onChange, notify }: { data: Workspace; onChan
           return <tr key={node.id}>
             <td><div className="node-title"><Network size={16} /><span><strong>{node.name}</strong>
               <small>{node.host}:{node.port}</small></span></div></td>
-            <td>{PROTOCOL_LABELS[node.protocol] || node.protocol}</td>
+            <td>{protocolLabel(node.protocol)}</td>
             <td><div className="node-status">{checkResult?.ip ? <ExitValue route={checkResult} /> : null}
               <small className={checkResult?.status === 'blocked' ? 'negative' : 'muted'} role={pending ? 'status' : undefined}>
                 {pending ? '检测中…' : checkResult?.reason || (checkResult?.checked_at ? dateLabel(checkResult.checked_at) : '尚未检测')}
@@ -142,7 +147,7 @@ function ImportNodes({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
-  return <Modal title="导入代理节点" description="可粘贴多条分享链接、Base64 订阅正文或 sing-box JSON。" onClose={() => { if (!busy) onClose() }} wide>
+  return <Modal title="导入代理节点" description="可粘贴分享链接、Base64 订阅正文、Xray JSON/YAML/TOML 或 sing-box JSON。" onClose={() => { if (!busy) onClose() }} wide>
     <form className="form" onSubmit={submit}>
       {result?.items.length ? <p role="status">已导入 {result.items.length} 个节点</p> : <label>节点内容
         <textarea autoFocus required rows={8} maxLength={196608} spellCheck={false} autoComplete="off"
@@ -174,7 +179,7 @@ function EditNode({ node, onClose, onSaved }: { node: ProxyNode; onClose: () => 
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
-  return <Modal title="编辑代理节点" description={PROTOCOL_LABELS[node.protocol] || node.protocol} onClose={() => { if (!busy) onClose() }}>
+  return <Modal title="编辑代理节点" description={protocolLabel(node.protocol)} onClose={() => { if (!busy) onClose() }}>
     <form className="form" onSubmit={save}>
       <label>节点名称<input name="name" required maxLength={90} defaultValue={node.name} /></label>
       <div className="form-two">
@@ -182,7 +187,7 @@ function EditNode({ node, onClose, onSaved }: { node: ProxyNode; onClose: () => 
         <label>端口<input name="port" type="number" min={1} max={65535} required defaultValue={node.port} /></label>
       </div>
       <label>替换连接配置（可选）<textarea name="replacement" rows={4} spellCheck={false} autoComplete="off"
-        maxLength={32768} placeholder="粘贴新的分享链接或 sing-box 出站配置" /></label>
+        maxLength={32768} placeholder="粘贴新的分享链接或 Xray、sing-box 出站配置" /></label>
       <Err message={error} />
       <div className="modal-actions"><button className="button secondary" type="button" disabled={busy} onClick={onClose}>取消</button>
         <button className="button primary" disabled={busy}>{busy ? '保存中…' : '保存节点'}</button></div>
