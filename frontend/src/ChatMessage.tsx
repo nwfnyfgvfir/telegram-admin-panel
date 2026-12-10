@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ContactRound, Ellipsis, FileText, LockKeyhole, MapPin, SmilePlus } from 'lucide-react'
+import { ContactRound, Ellipsis, FileText, LockKeyhole, MapPin, Pin, PinOff, SmilePlus } from 'lucide-react'
 import { post, type Content, type FormattedText, type InvoiceSource, type Message, type SponsoredMessage } from './api'
 import { CustomEmoji, StickerAsset } from './StickerPicker'
-import { dateLabel } from './ui'
+import { dateLabel, Modal, openContextMenu } from './ui'
 
 const TYPES: Record<string, string> = {
   messagePhoto: '图片', messageVideo: '视频', messageDocument: '文件', messageAudio: '音频',
@@ -73,6 +73,18 @@ export function RichText({ value, onLink, onCommand, path }: {
   })}</>
 }
 
+function MessagePhoto({ src }: { src: string }) {
+  const [preview, setPreview] = useState(false)
+  return <>
+    <button type="button" className="message-photo-button" onClick={() => setPreview(true)} aria-label="放大图片" title="放大图片">
+      <img className="message-image" src={src} alt="消息图片" loading="lazy" />
+    </button>
+    {preview ? <Modal title="图片预览" wide onClose={() => setPreview(false)}>
+      <img className="photo-preview" src={src} alt="放大的消息图片" />
+    </Modal> : null}
+  </>
+}
+
 export function MessageContent({ path, content, onLink, onCommand, canSave = true }: {
   path: string; content: Content; onLink: (url: string) => void; onCommand?: (command: string) => void; canSave?: boolean
 }) {
@@ -86,7 +98,7 @@ export function MessageContent({ path, content, onLink, onCommand, canSave = tru
   const dice = content['@type'] === 'messageDice'
   return <>
     {content.show_caption_above_media ? body : null}
-    {photo ? <img className="message-image" src={url(photo.photo.id, true)} alt="消息图片" loading="lazy" /> : null}
+    {photo ? <MessagePhoto src={url(photo.photo.id, true)} /> : null}
     {video ? <video className="message-video" controls controlsList={canSave ? undefined : 'nodownload'} preload="metadata" src={url(video.id, true)} /> : null}
     {content.animation ? <div className="message-gif"><StickerAsset path={path} asset={{ file: content.animation.animation.id,
       format: content.animation.mime_type ?? 'video/mp4', label: content.animation.file_name || 'GIF' }} /></div> : null}
@@ -172,10 +184,10 @@ function PollBubble({ poll, path, onLink, onVote }: {
   </div>
 }
 
-export function MessageBubble({ path, message, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onReact, onReactionPicker, onLink, onCommand, onBot, onInvoice, onVote, onStopPoll, onChecklist }: {
+export function MessageBubble({ path, message, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onPin, onReact, onReactionPicker, onLink, onCommand, onBot, onInvoice, onVote, onStopPoll, onChecklist }: {
   path: string; message: Message; onReply: () => void; onEdit: () => void; onDelete: () => void; onForward: () => void;
   onReact: (emoji: string) => void; onReactionPicker: () => void; onLink: (url: string) => void;
-  onCommand?: (command: string) => void
+  onCommand?: (command: string) => void; onPin?: () => void
   onBot: (row: number, column: number) => void; onInvoice: (source: InvoiceSource) => void
   onVote: (options: number[]) => void; onStopPoll: () => void
   onChecklist: (task: number, done: boolean) => void
@@ -183,7 +195,15 @@ export function MessageBubble({ path, message, selected, highlighted, onSelect, 
 }) {
   const pending = message.sending_state?.['@type']
   const checklist = message.content.list
-  return <article data-message={message.id} className={`message-row ${message.is_outgoing ? 'outgoing' : ''}${highlighted ? ' highlighted' : ''}`}>
+  const menu = useRef<HTMLDivElement>(null)
+  return <article data-message={message.id} className={`message-row ${message.is_outgoing ? 'outgoing' : ''}${highlighted ? ' highlighted' : ''}`}
+    onContextMenu={(event) => {
+      const selection = window.getSelection()
+      if ((event.target as Element).closest('input, textarea, video, audio, [popover]') ||
+        (selection?.anchorNode && event.currentTarget.contains(selection.anchorNode) && selection.toString())) return
+      event.preventDefault()
+      openContextMenu(menu.current, event.clientX, event.clientY)
+    }}>
     {selected !== undefined ? <input type="checkbox" aria-label="选择消息" checked={selected} onChange={onSelect} /> : null}
     <div className="bubble">
       {message.reply_to?.message_id ? <blockquote>{message.reply_to.quote?.text?.text ?? `回复消息 ${message.reply_to.message_id}`}</blockquote> : null}
@@ -201,16 +221,25 @@ export function MessageBubble({ path, message, selected, highlighted, onSelect, 
         reaction.type.emoji ? <button key={reaction.type.emoji} className="reaction-chip" aria-pressed={reaction.is_chosen}
           onClick={() => onReact(reaction.type.emoji!)}>{reaction.type.emoji} {reaction.total_count}</button>
           : <span key={i}>{reaction.type['@type'] === 'reactionTypePaid' ? '⭐' : '✦'} {reaction.total_count}</span>)}</div> : null}
-      <small className="message-time">{dateLabel(message.date)}{pending ? pending.endsWith('Failed') ? ' · 发送失败' : ' · 发送中' : ''}</small>
+      <small className="message-time">{message.is_pinned ? <Pin size={11} aria-label="已置顶消息" /> : null}
+        {dateLabel(message.date)}{pending ? pending.endsWith('Failed') ? ' · 发送失败' : ' · 发送中' : ''}</small>
     </div>
-    <details className="message-menu"><summary title="消息操作" aria-label="消息操作"><Ellipsis size={17} /></summary><div>
+    <button className="icon-button message-menu-button" type="button" title="消息操作" aria-label="消息操作" onClick={(event) => {
+      const trigger = event.currentTarget.getBoundingClientRect()
+      openContextMenu(menu.current, trigger.left, trigger.bottom)
+    }}><Ellipsis size={17} /></button>
+    <div className="action-popover" popover="auto" ref={menu} aria-label="消息操作" onClick={(event) => {
+      if ((event.target as HTMLElement).closest('button')) menu.current?.hidePopover()
+    }}>
       <button onClick={onReply}>回复</button><button onClick={onInfo}>消息信息</button><button onClick={onSelect}>选择消息</button>
+      {onPin && !pending ? <button onClick={onPin}>{message.is_pinned ? <PinOff size={14} /> : <Pin size={14} />}
+        {message.is_pinned ? '取消置顶' : '置顶消息'}</button> : null}
       <button onClick={onReactionPicker}><SmilePlus size={14} />表情反应</button>
       {message.can_be_saved !== false ? <button onClick={onForward}>转发</button> : null}
       {message.is_outgoing && message.content['@type'] === 'messageText' ? <button onClick={onEdit}>编辑</button> : null}
       {message.is_outgoing && canEditCaption(message.content) ? <button onClick={onEdit}>编辑媒体说明</button> : null}
       {message.is_outgoing && message.content.poll && !message.content.poll.is_closed ? <button onClick={onStopPoll}>结束投票</button> : null}
-      <button className="negative" onClick={onDelete}>删除</button></div>
-    </details>
+      <button className="negative" onClick={onDelete}>删除</button>
+    </div>
   </article>
 }

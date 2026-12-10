@@ -52,9 +52,10 @@ function Result({ value, onLink, depth = 0 }: { value: unknown; onLink: (url: st
     <dd><Result value={item} onLink={onLink} depth={depth + 1} /></dd></div>)}</dl>
 }
 
-export function AccountTools({ path, scope, chatId, telegramId, onClose, onChat, onMini, onStory, onPurchase, onLink, onLogout }: {
+export function AccountTools({ path, scope, chatId, telegramId, onClose, onChat, onMini, onStory, onPurchase, onLink, onLogout, onScheduled }: {
   path: string; scope: 'account' | 'chat'; chatId: number | null; telegramId: string | null; onClose: () => void
   onChat: (chat: Chat) => void; onMini: () => void; onStory: () => void; onPurchase: () => void; onLink: (url: string) => void; onLogout: () => void
+  onScheduled?: () => void
 }) {
   const [actions, setActions] = useState<Action[]>([])
   const [selected, setSelected] = useState<Action | null>(null)
@@ -64,7 +65,8 @@ export function AccountTools({ path, scope, chatId, telegramId, onClose, onChat,
   const [logOut, setLogOut] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
-    void api<{ items: Action[] }>(`${path}/actions`, { signal: controller.signal }).then(({ items }) => setActions(items.filter((item) => item.scope === scope)))
+    void api<{ items: Action[] }>(`${path}/actions`, { signal: controller.signal }).then(({ items }) =>
+      setActions(items.filter((item) => item.scope === scope && !['pin_message', 'scheduled', 'pin_chat', 'archive', 'unarchive', 'mark_unread'].includes(item.id))))
       .catch((error: unknown) => { if (!controller.signal.aborted) setError(errorText(error)) })
     return () => controller.abort()
   }, [path, scope])
@@ -93,6 +95,7 @@ export function AccountTools({ path, scope, chatId, telegramId, onClose, onChat,
   return <Modal title={scope === 'account' ? 'Telegram 工具' : '对话工具'} onClose={onClose} wide>
     <div className="tool-shortcuts"><button className="button secondary compact" onClick={onMini}><Globe2 size={16} />打开小程序</button>
       <button className="button secondary compact" onClick={onStory}><ImagePlus size={16} />发布故事</button>
+      {scope === 'chat' && onScheduled ? <button className="button secondary compact" onClick={onScheduled}>查看定时消息</button> : null}
       {scope === 'account' ? <button className="button secondary compact" onClick={onPurchase}>购买与赠礼</button> : null}
       {scope === 'account' ? <button className="button text-danger compact" onClick={() => setLogOut(true)}>退出 Telegram 会话</button> : null}</div>
     {logOut ? <div className="confirm-box"><p>此操作将结束此面板的 Telegram 授权。</p><button className="button danger compact" onClick={onLogout}>确认退出</button>

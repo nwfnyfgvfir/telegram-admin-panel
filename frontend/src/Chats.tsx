@@ -5,6 +5,7 @@ import { AccountTools, BrowserWindow, InvoiceWindow, MiniAppForm, PollForm, Stor
 import { canEditCaption, contentText, MessageBubble, RichText, SponsoredCard } from './ChatMessage'
 import { CloudDraft, draftPath, findDraft, useCloudDraft } from './CloudDraft'
 import { ConnectionLog } from './ConnectionLog'
+import { ConversationRow, PinnedMessages, ScheduledMessages, type ChatPosition, type ConversationAction } from './ConversationTools'
 import { MessageContentForm, ReactionPicker } from './MessageExtras'
 import { MessageInfo } from './MessageTools'
 import { ImageCrop, uploadAttachment, VoiceButton } from './MediaTools'
@@ -19,6 +20,7 @@ type MediaType = 'photo' | 'video' | 'audio' | 'document' | 'voice'
 type LinkResult =
   | { kind: 'external' | 'unsupported' }
   | { kind: 'chat'; chat: Chat; draft?: string }
+  | { kind: 'bot_start'; chat: Chat }
   | { kind: 'profile'; chat: Chat }
   | { kind: 'message'; chat: Chat; message: Message; topic?: number }
   | { kind: 'invite'; title: string; member_count?: number; creates_join_request: boolean }
@@ -108,11 +110,19 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const [reactionPicker, setReactionPicker] = useState<Message | null>(null)
   const [closePoll, setClosePoll] = useState<Message | null>(null)
   const [botLogin, setBotLogin] = useState<{ message: Message; row: number; column: number; domain: string; request_write_access: boolean } | null>(null)
+  const [botStart, setBotStart] = useState<{ chatId: number; url: string; operationId: string } | null>(null)
+  const [startingBot, setStartingBot] = useState(false)
   const [link, setLink] = useState<string | null>(null)
   const [invite, setInvite] = useState<{ url: string; title: string; member_count?: number; creates_join_request: boolean } | null>(null)
   const [profile, setProfile] = useState<Chat | null>(null)
   const [messageInfo, setMessageInfo] = useState<Message | null>(null)
   const [highlighted, setHighlighted] = useState<Message | null>(null)
+  const [pinTarget, setPinTarget] = useState<Message | null>(null)
+  const [pinError, setPinError] = useState('')
+  const [changingPin, setChangingPin] = useState(false)
+  const [pinRevision, setPinRevision] = useState(0)
+  const [chatListRevision, setChatListRevision] = useState(0)
+  const [scheduledChat, setScheduledChat] = useState<Chat | null>(null)
   const [selection, setSelection] = useState<Set<number> | null>(null)
   const [batch, setBatch] = useState<'forward' | 'delete' | null>(null)
   const [forward, setForward] = useState<Message | null>(null)
@@ -204,8 +214,9 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     const oldHeight = messagesRef.current?.scrollHeight ?? 0
     try {
       const topic = topicId ? `&forum_topic=${topicId}` : ''
+      const around = !before && !phrase && highlighted?.chat_id === chatId ? `&around=${highlighted.id}` : ''
       const result = await api<{ items: Message[]; next: number | null }>(
-        `${path}/chats/${chatId}/history?before=${before}&query=${encodeURIComponent(phrase)}${topic}`, { signal })
+        `${path}/chats/${chatId}/history?before=${before}&query=${encodeURIComponent(phrase)}${topic}${around}`, { signal })
       if (signal?.aborted || chatView.current !== view) return
       setOlder(result.next === before ? null : result.next)
       setHistory((old) => {
@@ -216,9 +227,10 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
         return result.items
       })
       requestAnimationFrame(() => {
+        if (signal?.aborted || chatView.current !== view) return
         const list = messagesRef.current
-        const target = !before && highlighted ? list?.querySelector(`[data-message="${highlighted.id}"]`) : null
-        if (target) target.scrollIntoView({ block: 'nearest' })
+        const target = around && highlighted ? list?.querySelector(`[data-message="${highlighted.id}"]`) : null
+        if (target) target.scrollIntoView({ block: 'center' })
         else if (list) list.scrollTop = before ? list.scrollHeight - oldHeight : list.scrollHeight
       })
     } catch (error) { if (!signal?.aborted && chatView.current === view) setChatError(errorText(error)) }
@@ -230,7 +242,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     const controller = new AbortController()
     void loadChats(controller.signal)
     return () => controller.abort()
-  }, [connected, loadChats])
+  }, [chatListRevision, connected, loadChats])
   useEffect(() => {
     if (!connected) return
     const controller = new AbortController()
@@ -265,6 +277,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     const item = JSON.parse(raw) as {
       '@type': string; message?: Message; chat_id?: number; message_ids?: number[]; message_id?: number
       old_message_id?: number; new_content?: Content; forum_topic_id?: number; interaction_info?: Message['interaction_info']
+      is_pinned?: boolean
     }
     if (item.message && item.old_message_id && ['updateMessageSendSucceeded', 'updateMessageSendFailed'].includes(item['@type'])) {
       const target = item.message.chat_id
@@ -281,11 +294,12 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     }
     if (item.chat_id === chatId && ((item['@type'] === 'updateChatDraftMessage' && !topicId)
         || (item['@type'] === 'updateForumTopic' && item.forum_topic_id === topicId))) void cloud.entry?.refresh()
-    if (item.message && item.message.chat_id === chatId
+    if (item.message && !item.message.scheduling_state && item.message.chat_id === chatId
         && (!topicId || item.message.topic_id?.forum_topic_id === topicId)) {
       const incoming = item.message
-      setHistory((old) => [incoming, ...old.filter((previous) => previous.id !== incoming.id && previous.id !== item.old_message_id)]
-        .sort((a, b) => b.date - a.date || b.id - a.id))
+      setHistory((old) => highlighted && !old.some(({ id }) => id === incoming.id || id === item.old_message_id) ? old
+        : [incoming, ...old.filter((previous) => previous.id !== incoming.id && previous.id !== item.old_message_id)]
+          .sort((a, b) => b.date - a.date || b.id - a.id))
     } else if (item.chat_id === chatId && item['@type'] === 'updateDeleteMessages') {
       setHistory((old) => old.filter((message) => !item.message_ids?.includes(message.id)))
     } else if (item.chat_id === chatId && item['@type'] === 'updateMessageContent' && item.new_content) {
@@ -293,12 +307,24 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       setHistory((old) => old.map((message) => message.id === item.message_id ? { ...message, content } : message))
     } else if (item.chat_id === chatId && item['@type'] === 'updateMessageInteractionInfo') {
       setHistory((old) => old.map((message) => message.id === item.message_id ? { ...message, interaction_info: item.interaction_info } : message))
+    } else if (item.chat_id === chatId && item['@type'] === 'updateMessageIsPinned') {
+      setHistory((old) => old.map((message) => message.id === item.message_id ? { ...message, is_pinned: item.is_pinned } : message))
+    }
+    if (item.chat_id === chatId && ['updateMessageIsPinned', 'updateDeleteMessages', 'updateMessageContent'].includes(item['@type'])) {
+      setPinRevision((value) => value + 1)
     }
     return item['@type']
   })
-  const refreshChats = useEffectEvent(() => { if (connected) void loadChats() })
+  const refreshChats = useEffectEvent(() => { if (connected) setChatListRevision((value) => value + 1) })
   const refreshFolders = useEffectEvent(() => { if (connected) void loadFolders() })
-  const resetView = useEffectEvent(() => { if (connected) { void loadChats(); void loadHistory(); void cloud.entry?.refresh() } })
+  const resetView = useEffectEvent(() => {
+    if (connected) {
+      setChatListRevision((value) => value + 1)
+      setPinRevision((value) => value + 1)
+      void loadHistory()
+      void cloud.entry?.refresh()
+    }
+  })
   useEffect(() => {
     const stream = new EventSource(`/api${path}/events`)
     let timer: number | undefined
@@ -309,7 +335,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     })
     stream.addEventListener('telegram', (event: MessageEvent<string>) => {
       const kind = onTelegram(event.data)
-      if (['updateNewMessage', 'updateChatLastMessage', 'updateChatPosition', 'updateChatDraftMessage'].includes(kind)) {
+      if (['updateNewMessage', 'updateChatLastMessage', 'updateChatPosition', 'updateChatDraftMessage', 'updateChatIsMarkedAsUnread'].includes(kind)) {
         window.clearTimeout(timer)
         timer = window.setTimeout(refreshChats, 200)
       }
@@ -337,6 +363,8 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
 
   function resetComposer() {
     chatView.current += 1
+    setBotStart(null)
+    setPinTarget(null)
     setEditing(null)
     setMarkupPreview(null)
     chooseAttachment(null)
@@ -348,6 +376,53 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     setSelection(null)
     setBatch(null)
     batchOperation.current = null
+  }
+
+  function jumpToPin(message: Message) {
+    setSearchText('')
+    setHistorySearch(false)
+    setHighlighted({ ...message })
+  }
+
+  async function updateMessagePin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!pinTarget || changingPin) return
+    const fields = new FormData(event.currentTarget)
+    const pinned = !pinTarget.is_pinned
+    const target = pinTarget
+    const view = chatView.current
+    setChangingPin(true)
+    setPinError('')
+    try {
+      await api(`${path}/chats/${target.chat_id}/messages/${target.id}/pinned`, {
+        method: 'PUT', body: JSON.stringify({
+          pinned, notify_members: fields.has('notify_members'), only_for_self: fields.has('only_for_self'),
+        }),
+      })
+      if (chatView.current === view) {
+        setHistory((old) => old.map((message) => message.id === target.id ? { ...message, is_pinned: pinned } : message))
+        setPinRevision((value) => value + 1)
+        setPinTarget(null)
+      }
+    } catch (error) {
+      if (chatView.current === view) setPinError(errorText(error))
+    }
+    finally { setChangingPin(false) }
+  }
+
+  async function runConversationAction(target: Chat, action: ConversationAction, position?: ChatPosition) {
+    if (action === 'scheduled') { setScheduledChat(target); return }
+    try {
+      if (action === 'pin' && position) {
+        await api(`${path}/chats/${target.id}/pinned`, { method: 'PUT', body: JSON.stringify({
+          pinned: !position.is_pinned, archived: position.list['@type'] === 'chatListArchive',
+          folder: position.list.chat_folder_id ?? null,
+        }) })
+      } else {
+        await post(`${path}/actions/${action}`, { chat_id: target.id, values: {} })
+      }
+      setChatListRevision((value) => value + 1)
+    } catch (error) { notify(errorText(error), 'error') }
   }
 
   function changeComposer(value: { text?: string; format?: 'plain' | 'markdown' }) {
@@ -447,6 +522,11 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       const result = await post<LinkResult>(`${path}/links/resolve`, { url })
       if (result.kind === 'external') setWeb(await post<WebPage>(`${path}/web`, { url }))
       else if (result.kind === 'chat') { setWeb(null); selectChat(result.chat, null, null, result.draft) }
+      else if (result.kind === 'bot_start') {
+        setWeb(null)
+        selectChat(result.chat)
+        setBotStart({ chatId: result.chat.id, url, operationId: crypto.randomUUID() })
+      }
       else if (result.kind === 'message') { setWeb(null); selectChat(result.chat, result.message, result.topic) }
       else if (result.kind === 'profile') setProfile(result.chat)
       else if (result.kind === 'invite') setInvite({ url, ...result })
@@ -457,6 +537,21 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       } else notify('当前客户端暂未提供此链接类型的操作。', 'error')
       setLink(null)
     } catch (error) { notify(errorText(error), 'error') }
+  }
+  async function startLinkedBot() {
+    if (!botStart || botStart.chatId !== chatId || startingBot) return
+    const activeView = chatView.current
+    setStartingBot(true)
+    try {
+      const { message } = await post<{ message: Message }>(`${path}/links/start-bot`, {
+        url: botStart.url, chat_id: botStart.chatId, operation_id: botStart.operationId,
+      })
+      if (chatView.current === activeView) {
+        setHistory((old) => [message, ...old.filter((item) => item.id !== message.id)])
+        setBotStart((prior) => prior === botStart ? null : prior)
+      }
+    } catch (error) { notify(errorText(error), 'error') }
+    finally { setStartingBot(false) }
   }
   async function beginEdit(message: Message) {
     const activeView = chatView.current
@@ -608,9 +703,9 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
             {globalResults.length ? globalResults.map((message) => <button className="chat-preview" key={`${message.chat_id}-${message.id}`}
               onClick={() => void searchResult(message)}><MessageCircle size={17} /><span><strong>{chats.find((candidate) => candidate.id === message.chat_id)?.title ?? message.chat_id}</strong><small>{contentText(message.content)}</small></span></button>)
               : <p className="list-caption muted">没有匹配的消息。</p>}
-          </> : chats.map((item) => <button className={`chat-preview ${item.id === chatId ? 'selected' : ''}`} key={item.id} onClick={() => selectChat(item)}>
-            <Avatar name={item.title} /><span><strong>{item.title}</strong><small>{item.last_message ? contentText(item.last_message.content) : '暂无消息'}</small></span>
-            {item.unread_count ? <em>{item.unread_count}</em> : null}</button>)}
+          </> : chats.map((item) => <ConversationRow key={item.id} chat={item} selected={item.id === chatId}
+            archived={archived} folder={folder} onOpen={() => selectChat(item)}
+            onAction={(next, position) => void runConversationAction(item, next, position)} />)}
           {!globalResults && !chats.length ? <p className="list-caption muted">{archived ? '暂无归档对话' : '暂无匹配的对话'}</p> : null}
           {!globalResults && !query && chats.length >= limit && limit < 100 ? <button className="button secondary compact list-more" onClick={() => setLimit((old) => old + 25)}>加载更多对话</button> : null}</div>
           <div className="chat-list-foot"><button className="button secondary compact" onClick={() => setAction('account')}><Settings2 size={15} />Telegram 工具</button>
@@ -641,9 +736,12 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
             resetComposer(); setTopicId(next); setHistory([]); setHighlighted(null); setOlder(null)
           }}>
             <option value="">全部话题</option>{topics.map(({ info }) => <option key={info.forum_topic_id} value={info.forum_topic_id}>{info.name}</option>)}</select></div> : null}
+          {chat.type['@type'] !== 'chatTypeSecretChat' ? <PinnedMessages key={`${chat.id}:${topicId ?? ''}`}
+            path={path} chatId={chat.id} topic={topicId} revision={pinRevision} onJump={jumpToPin} /> : null}
           {historySearch ? <div className="chat-search"><label className="search-field"><Search size={15} /><input autoFocus aria-label="关键词" placeholder="输入关键词" value={searchText}
             onChange={(event) => setSearchText(event.target.value)} /></label></div> : null}
           <div className="messages" ref={messagesRef}><div className="message-stack">
+            {highlighted ? <button className="button secondary compact history-more" onClick={() => setHighlighted(null)}>返回最新消息</button> : null}
             {older ? <button className="button secondary compact history-more" disabled={loadingHistory} onClick={() => void loadHistory(older)}>加载较早消息</button> : null}
             {!history.length ? <Empty title={loadingHistory ? '正在加载消息…' : '没有消息'} /> : null}
             {history.slice().reverse().map((message) => <MessageBubble key={message.id} path={path} message={message}
@@ -655,11 +753,19 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
               onEdit={() => void beginEdit(message)}
               onReact={(emoji) => void react(message, emoji)} onReactionPicker={() => setReactionPicker(message)}
               onForward={() => setForward(message)} onDelete={() => setDeleteTarget(message)}
+              onPin={chat.type['@type'] !== 'chatTypeSecretChat' ? () => { setPinError(''); setPinTarget(message) } : undefined}
               onVote={(options) => { void interact(message, 'vote', { option_ids: options }) }} onStopPoll={() => setClosePoll(message)}
               onChecklist={(task, done) => { void interact(message, 'checklist-task', { task_id: task, done }) }} />)}
             {sponsored.map((item) => <SponsoredCard key={item.message_id} path={path} chatId={chat.id} item={item} onLink={setLink} />)}
           </div></div>
           <div className="compose">
+            {botStart && botStart.chatId === chatId ? <div className="draft-anchor">
+              <span>启动链接中的机器人</span>
+              <button type="button" className="button primary compact" onClick={() => void startLinkedBot()} disabled={startingBot || flooded}>
+                {startingBot ? '正在启动…' : '启动机器人'}
+              </button>
+              <button type="button" className="icon-button" aria-label="取消启动机器人" onClick={() => setBotStart(null)}><X size={16} /></button>
+            </div> : null}
             <Err message={chatError} />{flooded ? <p className="state-note">Telegram 要求等待至 {dateLabel(state.flood_until ?? 0)}。</p> : null}
             {selection ? <div className="draft-anchor"><span>已选 {selection.size} 条</span>
               <button className="button secondary compact" disabled={!selection.size} onClick={() => setBatch('forward')}>转发所选</button>
@@ -743,8 +849,24 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
             <button className="button secondary" onClick={() => setStory(true)}><ImagePlus size={16} />发布故事</button></div></div>}
       </div>
     </section>
+    {pinTarget ? <Modal title={pinTarget.is_pinned ? '取消置顶消息' : '置顶消息'} onClose={() => { if (!changingPin) setPinTarget(null) }}>
+      <p className="pin-confirm-preview">{contentText(pinTarget.content)}</p>
+      <form className="form" onSubmit={updateMessagePin}>
+        {!pinTarget.is_pinned && chat?.type['@type'] === 'chatTypePrivate'
+          ? <label className="check-line"><input type="checkbox" name="only_for_self" />仅为自己置顶</label> : null}
+        {!pinTarget.is_pinned && (chat?.type['@type'] === 'chatTypeBasicGroup' || chat?.type['@type'] === 'chatTypeSupergroup' && !channel)
+          ? <label className="check-line"><input type="checkbox" name="notify_members" />通知群成员</label> : null}
+        <Err message={pinError} />
+        <div className="modal-actions">
+          <button className="button secondary" type="button" disabled={changingPin} onClick={() => setPinTarget(null)}>返回</button>
+          <button className="button primary" disabled={changingPin}>{pinTarget.is_pinned ? '确认取消置顶' : '确认置顶'}</button>
+        </div>
+      </form>
+    </Modal> : null}
+    {scheduledChat ? <ScheduledMessages path={path} chat={scheduledChat} onClose={() => setScheduledChat(null)} /> : null}
     {action ? <AccountTools path={path} scope={action} chatId={chatId ?? null} telegramId={account.telegram_id}
       onClose={() => setAction(null)} onChat={(next) => { setAction(null); setChats((old) => [next, ...old.filter((item) => item.id !== next.id)]); selectChat(next) }}
+      onScheduled={chat ? () => { setAction(null); setScheduledChat(chat) } : undefined}
       onMini={() => { setAction(null); setMini(true) }} onStory={() => { setAction(null); setStory(true) }} onLink={setLink}
       onPurchase={() => { setAction(null); setPurchase(true) }}
       onLogout={() => { void post<Account>(`${path}/auth`, { step: 'logout' }).then((value) => { setState(value); setAction(null) }).catch((error: unknown) => notify(errorText(error), 'error')) }} /> : null}

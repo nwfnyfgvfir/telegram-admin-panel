@@ -122,7 +122,8 @@ function App() {
           <button type="button" className="icon-button sidebar-toggle" title={sidebarLabel} aria-label={sidebarLabel} aria-controls="workspace-sidebar"
             aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}>
             {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
-          </button><span>工作台</span><ChevronRight size={14} /><strong>{nav.name}</strong>
+          </button><span className="breadcrumb-root">工作台</span><ChevronRight size={14} className="breadcrumb-root" /><strong>{nav.name}</strong>
+          {data?.version ? <span className="app-version" title="面板版本">v{data.version}</span> : null}
         </div>
         <div className="top-actions"><button className="icon-button" aria-label="刷新工作台" title="刷新工作台" onClick={() => void refresh()}><RefreshCw size={17} /></button>
           <NotificationControl demo={session.demo} onAccount={setNotificationAccount} />

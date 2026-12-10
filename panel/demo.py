@@ -78,6 +78,10 @@ class DemoRuntime:
         self.files: dict[tuple[str, int], Path] = {}
         self.active: dict[str, dict] = {}
         self.messages: dict[tuple[str, int], list[dict]] = {}
+        self.scheduled_messages: dict[tuple[str, int], list[dict]] = defaultdict(list)
+        self.archived_chats: set[tuple[str, int]] = set()
+        self.pinned_chats: set[tuple[str, int, str]] = set()
+        self.unread_chats: set[tuple[str, int]] = set()
         self.stories: dict[tuple[str, int], dict[int, dict]] = defaultdict(dict)
         self.updates: dict[str, list[dict]] = defaultdict(list)
         self.counter = max(chat_id for chat_id, *_ in CHAT_FIXTURES) * 10 + 3
@@ -153,6 +157,8 @@ class DemoRuntime:
                 message(chat, "好，我会把最后一版整理好。", chat * 10 + 2, True),
                 message(chat, "今天的更新已经同步，等你有空再看。", chat * 10 + 1),
             ] if item else []
+            if chat == 201:
+                self.messages[key][1]["is_pinned"] = True
             if chat == DEMO_FORUM:
                 for initial in self.messages[key]:
                     initial["topic_id"] = {"@type": "messageTopicForum", "forum_topic_id": 1}
@@ -173,18 +179,45 @@ class DemoRuntime:
     async def call(self, account_id: str, body: dict) -> dict:
         method = body["@type"]
         chat_id = body.get("chat_id", CHAT_FIXTURES[0][0])
+        chat_key = (account_id, chat_id)
         history = self.history(account_id, chat_id)
         if method in {"parseMarkdown", "getMarkdownText"}:
             return json.loads(tdjson.td_execute(json.dumps(body).encode()))
         if method in {"getChats", "searchChats", "searchChatsOnServer"}:
             ids = [row[0] for row in CHAT_FIXTURES if body.get("query", "").lower() in row[1].lower()]
+            if method == "getChats":
+                listing = body.get("chat_list", {}).get("@type", "chatListMain")
+                archived = listing == "chatListArchive"
+                ids = [identifier for identifier in ids if ((account_id, identifier) in self.archived_chats) == archived]
+                ids.sort(key=lambda identifier: (account_id, identifier, listing) not in self.pinned_chats)
+            ids = ids[:body.get("limit", 100)]
             return {"chat_ids": ids}
         if method == "getChat":
             item = next((row for row in CHAT_FIXTURES if row[0] == chat_id), None)
+            listing = "chatListArchive" if chat_key in self.archived_chats else "chatListMain"
             return {"@type": "chat", "id": chat_id, "title": item[1] if item else "演示对话",
                     "unread_count": item[3] if item else 0, "type": {"@type": item[4] if item else "chatTypePrivate", "user_id": 202},
-                    "last_message": history[0] if history else None, "positions": [], "permissions": {},
+                    "last_message": history[0] if history else None, "permissions": {},
+                    "positions": [{"list": {"@type": listing}, "is_pinned": (*chat_key, listing) in self.pinned_chats}],
+                    "is_marked_as_unread": chat_key in self.unread_chats,
                     "view_as_topics": chat_id == DEMO_FORUM, "draft_message": self.store.demo_draft(account_id, chat_id, 0)}
+        if method in {"addChatToList", "toggleChatIsPinned", "toggleChatIsMarkedAsUnread"}:
+            if method == "addChatToList":
+                self.archived_chats.discard(chat_key)
+                if body["chat_list"]["@type"] == "chatListArchive":
+                    self.archived_chats.add(chat_key)
+            elif method == "toggleChatIsPinned":
+                key = (*chat_key, body["chat_list"]["@type"])
+                self.pinned_chats.discard(key)
+                if body["is_pinned"]:
+                    self.pinned_chats.add(key)
+            else:
+                self.unread_chats.discard(chat_key)
+                if body["is_marked_as_unread"]:
+                    self.unread_chats.add(chat_key)
+            return {"@type": "ok"}
+        if method == "getChatScheduledMessages":
+            return {"messages": self.scheduled_messages[chat_key]}
         if method in {"getForumTopic", "getForumTopics"}:
             topics = [{"info": {"forum_topic_id": identifier, "name": name},
                        "draft_message": self.store.demo_draft(account_id, chat_id, identifier)}
@@ -208,13 +241,18 @@ class DemoRuntime:
             return {"@type": "ok"}
         if method in {"getChatHistory", "searchChatMessages"}:
             query = body.get("query", "")
-            offset = body.get("from_message_id", 0)
+            before = body.get("from_message_id", 0)
             topic = body.get("topic_id")
-            items = [item for item in history if (not offset or item["id"] < offset)
-                     and (not topic or item.get("topic_id") == topic)
+            pinned = (body.get("filter") or {}).get("@type") == "searchMessagesFilterPinned"
+            items = [item for item in history if (not topic or item.get("topic_id") == topic)
+                     and (not pinned or item.get("is_pinned"))
                      and (not query or query.casefold() in (item["content"].get("text") or item["content"].get("caption")
                                                             or {}).get("text", "").casefold())]
-            return {"messages": items[:body.get("limit", 50)], "total_count": len(items)}
+            start = next((index for index, item in enumerate(items) if item["id"] <= before), len(items)) if before else 0
+            start = max(0, start + body.get("offset", 0))
+            end = start + body.get("limit", 50)
+            return {"messages": items[start:end], "total_count": len(items),
+                    "next_from_message_id": items[end]["id"] if end < len(items) else 0}
         if method == "searchMessages":
             query = body.get("query", "").casefold()
             return {"messages": [
@@ -222,9 +260,17 @@ class DemoRuntime:
                 if query in item["content"].get("text", {}).get("text", "").casefold()
             ], "next_offset": ""}
         if method == "getMessage":
-            return next((item for item in history if item["id"] == body["message_id"]), {})
+            return next((item for item in [*history, *self.scheduled_messages[chat_key]] if item["id"] == body["message_id"]), {})
         if method == "getMessageProperties":
-            return {"can_get_link": True, "can_get_viewers": True, "can_get_read_date": True}
+            return {"can_get_link": True, "can_get_viewers": True, "can_get_read_date": True, "can_be_pinned": True}
+        if method in {"pinChatMessage", "unpinChatMessage"}:
+            target = next((item for item in history if item["id"] == body["message_id"]), None)
+            if target is None:
+                raise HTTPException(404, "找不到该消息")
+            target["is_pinned"] = method == "pinChatMessage"
+            self.add_update(account_id, {"@type": "updateMessageIsPinned", "chat_id": chat_id,
+                                         "message_id": target["id"], "is_pinned": target["is_pinned"]})
+            return {"@type": "ok"}
         if method == "getMessageAvailableReactions":
             if not any(item["id"] == body["message_id"] for item in history):
                 raise HTTPException(404, "找不到该消息")
@@ -375,11 +421,17 @@ class DemoRuntime:
                 previous["content"] = item["content"]
                 item = previous
             else:
-                history.insert(0, item)
+                scheduled = body.get("options", {}).get("scheduling_state")
+                if scheduled:
+                    item["scheduling_state"] = scheduled
+                    self.scheduled_messages[chat_key].append(item)
+                else:
+                    history.insert(0, item)
                 if content.get("clear_draft"):
                     await self.call(account_id, {"@type": "setChatDraftMessage", "chat_id": chat_id,
                                                  "topic_id": body.get("topic_id"), "draft_message": None})
-            self.add_update(account_id, {"@type": "updateNewMessage", "message": copy.deepcopy(item)})
+            if not item.get("scheduling_state"):
+                self.add_update(account_id, {"@type": "updateNewMessage", "message": copy.deepcopy(item)})
             return item
         if method == "deleteMessages":
             history[:] = [item for item in history if item["id"] not in body["message_ids"]]

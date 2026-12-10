@@ -7,10 +7,41 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
 from panel.http import AccountId, Input, safe_json
-from panel.telegram_api import EditMessage, format_message, markdown_text, td
+from panel.telegram_api import EditMessage, deduplicate_message, format_message, markdown_text, td, topic
 
 
 router = APIRouter()
+
+
+@router.get("/accounts/{account_id}/chats/{chat_id}/pinned-messages")
+async def pinned_messages(
+    request: Request, account: AccountId, chat_id: int, before: int = 0, forum_topic: int | None = None,
+):
+    result = await request.app.state.panel.pool.call(account, td(
+        "searchChatMessages", chat_id=chat_id, topic_id=topic(forum_topic), query="",
+        filter=td("searchMessagesFilterPinned"), from_message_id=before, offset=0, limit=30,
+    ))
+    return {"items": safe_json(result.get("messages", [])), "next": result.get("next_from_message_id") or None}
+
+
+class MessagePin(Input):
+    pinned: bool
+    notify_members: bool = False
+    only_for_self: bool = False
+
+
+@router.put("/accounts/{account_id}/chats/{chat_id}/messages/{message_id}/pinned")
+async def pin_message(request: Request, account: AccountId, chat_id: int, message_id: int, body: MessagePin):
+    pool = request.app.state.panel.pool
+    target = {"chat_id": chat_id, "message_id": message_id}
+    if not body.pinned:
+        return await pool.call(account, td("unpinChatMessage", **target))
+    properties = await pool.call(account, td("getMessageProperties", **target))
+    if properties.get("can_be_pinned") is False:
+        raise HTTPException(403, "当前账号无权置顶这条消息")
+    return await pool.call(account, td(
+        "pinChatMessage", **target, disable_notification=not body.notify_members, only_for_self=body.only_for_self,
+    ))
 
 
 @router.post("/accounts/{account_id}/formatted-text")
@@ -117,6 +148,18 @@ def is_telegram_link(url: str) -> bool:
         return False
 
 
+async def bot_chat(pool, account: str, link: dict) -> tuple[dict, int]:
+    chat = await pool.call(account, td("searchPublicChat", username=link["bot_username"]))
+    chat_type = chat.get("type", {})
+    bot_user_id = chat_type.get("user_id")
+    if chat_type.get("@type") != "chatTypePrivate" or not bot_user_id:
+        raise HTTPException(422, "此链接未指向机器人的私聊")
+    bot = await pool.call(account, td("getUser", user_id=bot_user_id))
+    if (bot.get("type") or {}).get("@type") != "userTypeBot":
+        raise HTTPException(422, "此链接未指向机器人的私聊")
+    return chat, bot_user_id
+
+
 @router.post("/accounts/{account_id}/links/resolve")
 async def resolve_link(request: Request, account: AccountId, body: LinkRequest):
     url = body.url.strip()
@@ -125,6 +168,9 @@ async def resolve_link(request: Request, account: AccountId, body: LinkRequest):
     pool = request.app.state.panel.pool
     result = await pool.call(account, td("getInternalLinkType", link=url))
     kind = result.get("@type")
+    if kind == "internalLinkTypeBotStart":
+        chat, _ = await bot_chat(pool, account, result)
+        return {"kind": "bot_start", "chat": safe_json(chat)}
     if kind == "internalLinkTypePublicChat":
         chat = await pool.call(account, td("searchPublicChat", username=result["chat_username"]))
         if result.get("open_profile"):
@@ -154,6 +200,29 @@ async def resolve_link(request: Request, account: AccountId, body: LinkRequest):
     if kind == "internalLinkTypeInvoice":
         return {"kind": "invoice", "slug": result["invoice_name"]}
     return {"kind": "unsupported"}
+
+
+class StartBotLink(LinkRequest):
+    chat_id: int
+    operation_id: uuid.UUID
+
+
+@router.post("/accounts/{account_id}/links/start-bot")
+async def start_bot_link(request: Request, account: AccountId, body: StartBotLink):
+    url = body.url.strip()
+    if not is_telegram_link(url):
+        raise HTTPException(422, "机器人链接格式无效")
+    panel = request.app.state.panel
+    link = await panel.pool.call(account, td("getInternalLinkType", link=url))
+    if link.get("@type") != "internalLinkTypeBotStart":
+        raise HTTPException(422, "此链接不是机器人启动链接")
+    chat, bot_user_id = await bot_chat(panel.pool, account, link)
+    if chat["id"] != body.chat_id:
+        raise HTTPException(409, "机器人链接的目标已变化，请重新打开")
+    return await deduplicate_message(
+        panel, account, chat["id"], str(body.operation_id),
+        td("sendBotStartMessage", bot_user_id=bot_user_id, chat_id=chat["id"], parameter=link.get("start_parameter", "")),
+    )
 
 
 @router.post("/accounts/{account_id}/links/join")

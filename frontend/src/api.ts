@@ -74,6 +74,7 @@ export type AccountDetail = Account & {
 }
 export type Gateway = { id: string; name: string; host: string; port: number; platform: string }
 export type Workspace = {
+  version: string
   accounts: Account[]
   gateways: Gateway[]
   pending_account_cleanups: number
@@ -116,8 +117,10 @@ export type Message = {
   chat_id: number
   date: number
   is_outgoing: boolean
+  is_pinned?: boolean
   can_be_saved?: boolean
   sending_state?: { '@type': string; error?: { message: string } }
+  scheduling_state?: { '@type': string; send_date?: number }
   content: Content
   topic_id?: { '@type': string; forum_topic_id?: number }
   reply_to?: { message_id?: number; quote?: { text?: FormattedText } }
@@ -131,6 +134,8 @@ export type Chat = {
   last_message?: Message
   type: { '@type': string; user_id?: number; is_channel?: boolean }
   view_as_topics?: boolean
+  is_marked_as_unread?: boolean
+  positions?: { is_pinned: boolean; list: { '@type': string; chat_folder_id?: number } }[]
 }
 export type SponsoredMessage = { message_id: number; content: Content; sponsor?: { url?: string; info?: string }; title?: string; button_text?: string }
 export type WebPage = { id: string; account_id: string; hostname: string; kind: string; status: 'ready' | 'queued' }

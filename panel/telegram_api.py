@@ -234,16 +234,35 @@ async def global_search(request: Request, account: AccountId, query: str = Query
 async def history(
     request: Request, account: AccountId, chat_id: int,
     before: int = 0, query: str = Query("", max_length=200), forum_topic: int | None = None,
+    around: int | None = Query(None, gt=0, lt=2**53),
 ):
     pool = request.app.state.panel.pool
+    start = around or before
+    offset = -20 if around else 0
     if query or forum_topic:
         body = td("searchChatMessages", chat_id=chat_id, topic_id=topic(forum_topic), query=query,
-                  from_message_id=before, offset=0, limit=51)
+                  from_message_id=start, offset=offset, limit=51)
     else:
-        body = td("getChatHistory", chat_id=chat_id, from_message_id=before, offset=0, limit=51, only_local=False)
+        body = td("getChatHistory", chat_id=chat_id, from_message_id=start, offset=offset, limit=51, only_local=False)
     history = await pool.call(account, body)
     items = [item for item in history.get("messages", []) if item["id"] != before]
     return {"items": safe_json(items), "next": items[-1]["id"] if items else None}
+
+
+class ChatPin(Input):
+    pinned: bool
+    archived: bool = False
+    folder: int | None = Field(None, gt=0)
+
+
+@router.put("/accounts/{account_id}/chats/{chat_id}/pinned")
+async def pin_chat(request: Request, account: AccountId, chat_id: int, body: ChatPin):
+    listing = td("chatListFolder", chat_folder_id=body.folder) if body.folder else td(
+        "chatListArchive" if body.archived else "chatListMain",
+    )
+    return await request.app.state.panel.pool.call(
+        account, td("toggleChatIsPinned", chat_id=chat_id, chat_list=listing, is_pinned=body.pinned),
+    )
 
 
 @router.post("/accounts/{account_id}/chats/{chat_id}/open")

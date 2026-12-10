@@ -27,6 +27,7 @@ INTERESTING = {
     "updateNewMessage", "updateMessageContent", "updateMessageEdited", "updateMessageSendSucceeded",
     "updateMessageSendFailed", "updateDeleteMessages", "updateNewChat", "updateChatLastMessage",
     "updateChatPosition", "updateChatReadInbox", "updateChatReadOutbox", "updateChatUnreadMentionCount",
+    "updateChatIsMarkedAsUnread", "updateMessageIsPinned",
     "updateChatTitle", "updateChatPhoto", "updateChatNotificationSettings", "updateChatAction",
     "updateStory", "updateChatActiveStories", "updateChatFolders", "updateConnectionState",
     "updateAuthorizationState", "updateFile", "updateNewCallbackQuery", "updateQuickReplyShortcuts",

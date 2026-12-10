@@ -21,6 +21,14 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
   return <div className="empty"><span className="empty-mark"><Inbox size={24} /></span><h3>{title}</h3>{children}</div>
 }
 
+export function openContextMenu(menu: HTMLDivElement | null, x: number, y: number) {
+  if (!menu) return
+  menu.showPopover()
+  menu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - menu.offsetWidth - 6))}px`
+  menu.style.top = `${Math.max(6, Math.min(y, window.innerHeight - menu.offsetHeight - 6))}px`
+  menu.querySelector('button')?.focus()
+}
+
 export function Modal({ title, description, onClose, children, wide = false, fullscreen = false }: {
   title: string; description?: string; onClose: () => void; children: ReactNode; wide?: boolean; fullscreen?: boolean
 }) {

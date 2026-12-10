@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
+from panel import __version__
 from panel.config import Settings
 from panel.demo import DemoRuntime, seed
 from panel.drafts import router as draft_router
@@ -250,6 +251,7 @@ async def logout(request: Request, response: Response):
 async def state(request: Request):
     panel = request.app.state.panel
     return {
+        "version": __version__,
         "accounts": [panel.account_view(account) for account in panel.store.accounts()],
         "gateways": panel.store.gateways(),
         "pending_account_cleanups": panel.store.pending_cleanup_count(),
