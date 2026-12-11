@@ -1,12 +1,39 @@
-import { useDeferredValue, useEffect, useState, type FormEvent } from 'react'
-import { Activity, ArrowUpRight, Check, ChevronLeft, ChevronRight, CirclePlus, Download, Layers3, Plus, Radio, Search, Server, Settings2, Upload } from 'lucide-react'
+import { Fragment, useDeferredValue, useEffect, useRef, useState, type FormEvent } from 'react'
+import { Activity, ArrowUpRight, Check, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, CirclePlus, Download, Folder, FolderOpen, Layers3, List, Plus, Radio, Search, Server, Settings2, Upload } from 'lucide-react'
 import { AccountLoginBackup } from './AccountLoginBackup'
 import { api, errorText, patch, post, type Account, type AccountDetail, type Egress, type Gateway, type Notify, type ProxyNode, type Workspace } from './api'
 import { proxyBindings, ProxySelect } from './ProxyNodes'
 import { Avatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill } from './ui'
 
 const PAGE_SIZE = 8
+const VIEW_MODE_KEY = 'telegram-panel-accounts-view'
+type AccountViewMode = 'grouped' | 'flat'
 type AccountFormState = { name: string; grouping: string; proxy: string }
+
+function savedViewMode(): AccountViewMode {
+  try {
+    const saved = localStorage.getItem(VIEW_MODE_KEY)
+    if (saved === 'flat' || saved === 'grouped') return saved
+  } catch { /* Ignore storage errors. */ }
+  return 'grouped'
+}
+
+function saveViewMode(mode: AccountViewMode) {
+  try { localStorage.setItem(VIEW_MODE_KEY, mode) }
+  catch { /* Keep preference in memory. */ }
+}
+
+function TriCheckbox({ checked, indeterminate, ...props }: {
+  checked: boolean; indeterminate: boolean; 'aria-label': string
+  onChange: (event: React.ChangeEvent<HTMLInputElement>) => void
+  onClick?: (event: React.MouseEvent<HTMLInputElement>) => void
+}) {
+  const ref = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate
+  }, [indeterminate])
+  return <input ref={ref} type="checkbox" checked={checked} {...props} />
+}
 
 export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notify }: {
   data: Workspace; onOpen: (account: Account) => void; onDetails: (account: Account) => void; onNew: () => void
@@ -16,18 +43,49 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
   const [group, setGroup] = useState('')
   const [status, setStatus] = useState('')
   const [page, setPage] = useState(0)
+  const [viewMode, setViewMode] = useState<AccountViewMode>(savedViewMode)
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set())
+  const initializedGroups = useRef(false)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [bulk, setBulk] = useState(false)
   const [backupIds, setBackupIds] = useState<string[]>([])
   const [restoring, setRestoring] = useState(false)
   const query = useDeferredValue(raw).trim().toLowerCase()
-  const groups = [...new Set(data.accounts.map((account) => account.grouping).filter(Boolean))].sort()
+  const groups = [...new Set(data.accounts.map((account) => account.grouping).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
   const gateways = new Map(data.gateways.map((gateway) => [gateway.id, gateway]))
   const nodes = new Map((data.proxy_nodes ?? []).map((node) => [node.id, node]))
   const filtered = data.accounts.filter((account) =>
     (!group || account.grouping === group) && (!status || account.status === status)
     && (!query || [account.name, account.username, account.grouping, account.telegram_name]
       .some((value) => value?.toLowerCase().includes(query))))
+  const groupedAccounts = (() => {
+    const named = new Map<string, Account[]>()
+    const ungrouped: Account[] = []
+    for (const account of filtered) {
+      if (!account.grouping) ungrouped.push(account)
+      else {
+        const list = named.get(account.grouping)
+        if (list) list.push(account)
+        else named.set(account.grouping, [account])
+      }
+    }
+    const entries = [...named.entries()]
+      .sort(([left], [right]) => left.localeCompare(right, 'zh-CN'))
+      .map(([key, accounts]) => ({ key, label: key, accounts }))
+    if (ungrouped.length) entries.push({ key: '', label: '未分组', accounts: ungrouped })
+    return entries
+  })()
+  const firstGroupKey = groupedAccounts[0]?.key
+  useEffect(() => {
+    if (!initializedGroups.current && firstGroupKey !== undefined) {
+      initializedGroups.current = true
+      setExpandedGroups(new Set([firstGroupKey]))
+    }
+  }, [firstGroupKey])
+  const autoExpand = Boolean(query || group)
+  const isGroupOpen = (key: string) => autoExpand || expandedGroups.has(key)
+  const openGroupCount = groupedAccounts.filter((entry) => isGroupOpen(entry.key)).length
+  const allGroupsOpen = groupedAccounts.length > 0 && openGroupCount === groupedAccounts.length
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const currentPage = Math.min(page, pageCount - 1)
   const start = currentPage * PAGE_SIZE
@@ -37,7 +95,27 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
   const selectedBackupIds = selectedAccounts.filter((account) => account.telegram_id).map((account) => account.id)
   const filteredBackupIds = filtered.filter((account) => account.telegram_id).map((account) => account.id)
   const backupFilterSelected = filteredBackupIds.length > 0 && filteredBackupIds.every((id) => selected.has(id))
-  const pageSelected = visible.length > 0 && visible.every((account) => selected.has(account.id))
+  const scopeAccounts = viewMode === 'grouped' ? filtered : visible
+  const scopeSelected = scopeAccounts.length > 0 && scopeAccounts.every((account) => selected.has(account.id))
+  const scopePartial = !scopeSelected && scopeAccounts.some((account) => selected.has(account.id))
+  function chooseViewMode(next: AccountViewMode) {
+    setViewMode(next)
+    saveViewMode(next)
+  }
+  function toggleGroupOpen(key: string) {
+    initializedGroups.current = true
+    setExpandedGroups((prior) => {
+      const next = new Set(prior)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  function toggleAllGroups() {
+    initializedGroups.current = true
+    if (allGroupsOpen) setExpandedGroups(new Set())
+    else setExpandedGroups(new Set(groupedAccounts.map((entry) => entry.key)))
+  }
   function toggle(ids: string[], enabled: boolean) {
     setSelected((prior) => {
       const next = new Set(prior)
@@ -47,6 +125,23 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
       }
       return next
     })
+  }
+  function renderAccountRow(account: Account, showGroupColumn: boolean) {
+    const proxy = account.proxy_node_id ? nodes.get(account.proxy_node_id) : account.gateway_id ? gateways.get(account.gateway_id) : null
+    return <tr key={account.id} className={selected.has(account.id) ? 'account-row-selected' : undefined}>
+      <td><div className="selectable-profile"><input aria-label={`选择${account.name}`} type="checkbox" checked={selected.has(account.id)}
+        onChange={(event) => toggle([account.id], event.target.checked)} /><button className="profile-cell" onClick={() => onDetails(account)}>
+        <Avatar name={account.name} /><span><strong>{account.name}</strong><small>{account.username ? `@${account.username}` : account.telegram_name || (account.telegram_id ? '已授权' : '尚未授权')}</small></span>
+      </button></div></td>
+      {showGroupColumn ? <td data-empty={!account.grouping}>{account.grouping ? <span className="group-tag">{account.grouping}</span> : <span className="muted">—</span>}</td> : null}
+      <td className="account-status-cell"><StatusPill status={account.status} />{account.pinned ? <span className="resident" title="常驻"><Radio size={13} /></span> : null}</td>
+      <td>{proxy ? <span className="gateway-cell"><Server size={15} />{proxy.name}</span> : <span className="muted">未绑定</span>}</td>
+      <td data-empty={!account.egress?.ip}><ExitValue route={account.egress} /></td>
+      <td className="account-actions-cell"><div className="row-actions">
+        <button className="icon-button" title="账号设置" aria-label={`${account.name}的账号设置`} onClick={() => onDetails(account)}><Settings2 size={17} /></button>
+        <button className="row-open" onClick={() => onOpen(account)}>打开<ArrowUpRight size={15} /></button>
+      </div></td>
+    </tr>
   }
   const online = data.accounts.filter((account) => account.status === 'online').length
   const pinned = data.accounts.filter((account) => account.pinned).length
@@ -80,10 +175,22 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
     </div>
     <section className="panel account-panel">
       <div className="panel-bar">
-        <div className="panel-label"><h2>账号列表</h2><span>{filtered.length}</span></div>
+        <div className="panel-label">
+          <h2>账号列表</h2><span>{filtered.length}</span>
+          <div className="view-switch" role="group" aria-label="账号列表视图">
+            <button type="button" className={viewMode === 'grouped' ? 'active' : undefined} aria-pressed={viewMode === 'grouped'}
+              onClick={() => chooseViewMode('grouped')}><FolderOpen size={14} />按分组</button>
+            <button type="button" className={viewMode === 'flat' ? 'active' : undefined} aria-pressed={viewMode === 'flat'}
+              onClick={() => chooseViewMode('flat')}><List size={14} />平铺列表</button>
+          </div>
+        </div>
         <div className="filters">
           {selectedIds.length ? <button className="button secondary compact" disabled={selectedIds.length > 100 || (!gateways.size && !nodes.size)}
             title={selectedIds.length > 100 ? '每次最多绑定 100 个账号' : undefined} onClick={() => setBulk(true)}>绑定出口 · {selectedIds.length}</button> : null}
+          {viewMode === 'grouped' && groupedAccounts.length > 0 && !autoExpand ? <button type="button" className="button secondary compact"
+            onClick={toggleAllGroups}>
+            {allGroupsOpen ? <><ChevronsDownUp size={15} />全部折叠</> : <><ChevronsUpDown size={15} />全部展开</>}
+          </button> : null}
           <label className="search-field"><Search size={16} /><input aria-label="搜索账号" placeholder="搜索名称或用户名" value={raw} onChange={(e) => { setRaw(e.target.value); setPage(0) }} /></label>
           <select aria-label="筛选账号分组" value={group} onChange={(e) => { setGroup(e.target.value); setPage(0) }}><option value="">全部分组</option>{groups.map((item) => <option key={item}>{item}</option>)}</select>
           <select aria-label="筛选账号状态" value={status} onChange={(e) => { setStatus(e.target.value); setPage(0) }}>
@@ -102,36 +209,67 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
           <Download size={15} />批量备份 · {selectedBackupIds.length}
         </button> : null}
       </div> : null}
-      {visible.length ? <div className="table-scroll">
-        <table>
-          <thead><tr><th><span><input aria-label="选择当前页账号" type="checkbox" checked={pageSelected}
-            onChange={(event) => toggle(visible.map((account) => account.id), event.target.checked)} />账号</span></th><th>分组</th><th>会话</th><th>代理出口</th><th>出口 IP</th><th className="right">操作</th></tr></thead>
-          <tbody>{visible.map((account) => {
-            const proxy = account.proxy_node_id ? nodes.get(account.proxy_node_id) : account.gateway_id ? gateways.get(account.gateway_id) : null
-            return <tr key={account.id}>
-              <td><div className="selectable-profile"><input aria-label={`选择${account.name}`} type="checkbox" checked={selected.has(account.id)}
-                onChange={(event) => toggle([account.id], event.target.checked)} /><button className="profile-cell" onClick={() => onDetails(account)}>
-                <Avatar name={account.name} /><span><strong>{account.name}</strong><small>{account.username ? `@${account.username}` : account.telegram_name || (account.telegram_id ? '已授权' : '尚未授权')}</small></span>
-              </button></div></td>
-              <td data-empty={!account.grouping}>{account.grouping ? <span className="group-tag">{account.grouping}</span> : <span className="muted">—</span>}</td>
-              <td><StatusPill status={account.status} />{account.pinned ? <span className="resident" title="常驻"><Radio size={13} /></span> : null}</td>
-              <td>{proxy ? <span className="gateway-cell"><Server size={15} />{proxy.name}</span> : <span className="muted">未绑定</span>}</td>
-              <td data-empty={!account.egress?.ip}><ExitValue route={account.egress} /></td>
-              <td><div className="row-actions">
-                <button className="icon-button" title="账号设置" aria-label={`${account.name}的账号设置`} onClick={() => onDetails(account)}><Settings2 size={17} /></button>
-                <button className="row-open" onClick={() => onOpen(account)}>打开<ArrowUpRight size={15} /></button>
-              </div></td>
-            </tr>
-          })}</tbody>
+      {filtered.length ? <div className="table-scroll">
+        <table className={viewMode === 'grouped' ? 'accounts-grouped' : undefined}>
+          <thead><tr>
+            <th><span><TriCheckbox aria-label={viewMode === 'grouped' ? '选择全部筛选账号' : '选择当前页账号'} checked={scopeSelected} indeterminate={scopePartial}
+              onChange={(event) => toggle(scopeAccounts.map((account) => account.id), event.target.checked)} />账号</span></th>
+            {viewMode === 'flat' ? <th>分组</th> : null}
+            <th>会话</th><th>代理出口</th><th>出口 IP</th><th className="right">操作</th>
+          </tr></thead>
+          <tbody>
+            {viewMode === 'flat' ? visible.map((account) => renderAccountRow(account, true)) : groupedAccounts.map((entry) => {
+              const open = isGroupOpen(entry.key)
+              const ids = entry.accounts.map((account) => account.id)
+              const selectedInGroup = entry.accounts.filter((account) => selected.has(account.id)).length
+              const groupAllSelected = selectedInGroup === entry.accounts.length
+              const groupPartial = selectedInGroup > 0 && !groupAllSelected
+              const onlineCount = entry.accounts.filter((account) => account.status === 'online').length
+              const issueCount = entry.accounts.filter((account) => account.status === 'blocked' || account.status === 'worker_error').length
+              const pendingAccounts = entry.accounts.filter((account) => account.status === 'authorization' || account.status === 'connecting' || account.status === 'queued')
+              const pendingLabel = pendingAccounts.length && pendingAccounts.every((account) => account.status === 'authorization') ? '待登录' : '待处理'
+              return <Fragment key={entry.key || '__ungrouped__'}>
+                <tr className={`account-group-row${open ? ' open' : ''}`}>
+                  <td colSpan={5}>
+                    <div className="account-group-header">
+                      <TriCheckbox aria-label={`选择分组${entry.label}的全部账号`} checked={groupAllSelected} indeterminate={groupPartial}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={(event) => toggle(ids, event.target.checked)} />
+                      <button type="button" className="account-group-toggle" aria-expanded={open}
+                        onClick={() => toggleGroupOpen(entry.key)}>
+                        <ChevronRight size={15} className={`account-group-chevron${open ? ' open' : ''}`} />
+                        {open ? <FolderOpen size={15} className="account-group-icon" /> : <Folder size={15} className="account-group-icon" />}
+                        <strong className="account-group-name">{entry.label}</strong>
+                        <span className="account-group-count">{entry.accounts.length} 个账号</span>
+                        {selectedInGroup > 0 ? <span className="account-group-selected">已选 {selectedInGroup}</span> : null}
+                        <span className="account-group-summary">
+                          {onlineCount > 0 ? <span className="pill status-online"><i />{onlineCount} 在线</span> : null}
+                          {pendingAccounts.length > 0 ? <span className="pill status-authorization"><i />{pendingAccounts.length} {pendingLabel}</span> : null}
+                          {issueCount > 0 ? <span className="pill status-blocked"><i />{issueCount} 异常</span> : null}
+                          {!onlineCount && !pendingAccounts.length && !issueCount ? <span className="pill">全部离线</span> : null}
+                        </span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+                {open ? entry.accounts.map((account) => renderAccountRow(account, false)) : null}
+              </Fragment>
+            })}
+          </tbody>
         </table>
       </div> : <Empty title={data.accounts.length ? '没有匹配的账号' : '还没有 Telegram 账号'}>
         {data.accounts.length ? <p>调整分组、状态或搜索条件。</p> : <button className="button secondary" onClick={onNew}><CirclePlus size={16} />添加账号</button>}
       </Empty>}
       <div className="table-footer">
-        <span>{filtered.length ? `显示 ${start + 1}–${start + visible.length} / ${filtered.length}` : '0 个账号'}</span>
-        <div className="pagination"><button className="icon-button" aria-label="上一页" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}><ChevronLeft size={17} /></button>
-          <span>{currentPage + 1} / {pageCount}</span><button className="icon-button" aria-label="下一页" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}><ChevronRight size={17} /></button>
-        </div>
+        {viewMode === 'grouped' ? <>
+          <span>{filtered.length ? `共 ${groupedAccounts.length} 个分组 · ${filtered.length} 个账号` : '0 个账号'}</span>
+          <span>{groupedAccounts.length ? `已展开 ${openGroupCount} / ${groupedAccounts.length} 组${autoExpand ? '（筛选时自动展开）' : ''}` : ''}</span>
+        </> : <>
+          <span>{filtered.length ? `显示 ${start + 1}–${start + visible.length} / ${filtered.length}` : '0 个账号'}</span>
+          <div className="pagination"><button className="icon-button" aria-label="上一页" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}><ChevronLeft size={17} /></button>
+            <span>{currentPage + 1} / {pageCount}</span><button className="icon-button" aria-label="下一页" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}><ChevronRight size={17} /></button>
+          </div>
+        </>}
       </div>
     </section>
     {bulk ? <BulkEditor ids={selectedIds} gateways={data.gateways} nodes={data.proxy_nodes ?? []} onClose={() => setBulk(false)} onSaved={(updated, unavailable) => {
