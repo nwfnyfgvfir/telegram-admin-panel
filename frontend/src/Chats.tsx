@@ -13,6 +13,7 @@ import { ImageCrop, uploadAttachment, VoiceButton } from './MediaTools'
 import { StoryLibrary } from './StoryLibrary'
 import { StickerPicker } from './StickerPicker'
 import { PurchaseWindow } from './PurchaseWindow'
+import { isSoundAllowed, playMessageSound } from './sound'
 import { TelegramLogin } from './TelegramLogin'
 import { Avatar, browserLink, dateLabel, Empty, Err, ExitValue, Modal, StatusPill } from './ui'
 
@@ -255,8 +256,23 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   }, [connected, loadFolders])
   useEffect(() => {
     if (!connected || !chatId) return
-    void post(`${path}/chats/${chatId}/open`).catch(() => undefined)
-    return () => { void post(`${path}/chats/${chatId}/close`).catch(() => undefined) }
+    let opened = false
+    const sync = () => {
+      const visible = !document.hidden
+      if (visible && !opened) {
+        opened = true
+        void post(`${path}/chats/${chatId}/open`).catch(() => undefined)
+      } else if (!visible && opened) {
+        opened = false
+        void post(`${path}/chats/${chatId}/close`).catch(() => undefined)
+      }
+    }
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      document.removeEventListener('visibilitychange', sync)
+      if (opened) void post(`${path}/chats/${chatId}/close`).catch(() => undefined)
+    }
   }, [chatId, connected, path])
   useEffect(() => {
     if (!connected || !chatId) return
@@ -281,7 +297,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     const item = JSON.parse(raw) as {
       '@type': string; message?: Message; chat_id?: number; message_ids?: number[]; message_id?: number
       old_message_id?: number; new_content?: Content; forum_topic_id?: number; interaction_info?: Message['interaction_info']
-      is_pinned?: boolean
+      is_pinned?: boolean; notification_settings?: Chat['notification_settings']
     }
     if (item.message && item.old_message_id && ['updateMessageSendSucceeded', 'updateMessageSendFailed'].includes(item['@type'])) {
       const target = item.message.chat_id
@@ -301,6 +317,10 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     if (item.message && !item.message.scheduling_state && item.message.chat_id === chatId
         && (!topicId || item.message.topic_id?.forum_topic_id === topicId)) {
       const incoming = item.message
+      if (item['@type'] === 'updateNewMessage' && !incoming.is_outgoing && !document.hidden
+          && !(chat?.notification_settings?.mute_for && chat.notification_settings.mute_for > 0) && isSoundAllowed()) {
+        playMessageSound()
+      }
       setHistory((old) => highlighted && !old.some(({ id }) => id === incoming.id || id === item.old_message_id) ? old
         : [incoming, ...old.filter((previous) => previous.id !== incoming.id && previous.id !== item.old_message_id)]
           .sort((a, b) => b.date - a.date || b.id - a.id))
@@ -313,6 +333,9 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       setHistory((old) => old.map((message) => message.id === item.message_id ? { ...message, interaction_info: item.interaction_info } : message))
     } else if (item.chat_id === chatId && item['@type'] === 'updateMessageIsPinned') {
       setHistory((old) => old.map((message) => message.id === item.message_id ? { ...message, is_pinned: item.is_pinned } : message))
+    } else if (item.chat_id === chatId && item['@type'] === 'updateChatNotificationSettings' && item.notification_settings) {
+      const settings = item.notification_settings
+      setChat((prior) => prior && prior.id === chatId ? { ...prior, notification_settings: settings } : prior)
     }
     if (item.chat_id === chatId && ['updateMessageIsPinned', 'updateDeleteMessages', 'updateMessageContent'].includes(item['@type'])) {
       setPinRevision((value) => value + 1)

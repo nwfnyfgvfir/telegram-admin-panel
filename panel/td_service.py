@@ -33,7 +33,7 @@ INTERESTING = {
     "updateChatTitle", "updateChatPhoto", "updateChatNotificationSettings", "updateChatAction",
     "updateStory", "updateChatActiveStories", "updateChatFolders", "updateConnectionState",
     "updateAuthorizationState", "updateFile", "updateNewCallbackQuery", "updateQuickReplyShortcuts",
-    "updateOwnedStarCount", "updateActiveNotifications",
+    "updateOwnedStarCount", "updateActiveNotifications", "updateNotificationGroup",
     "updateChatDraftMessage", "updateForumTopic", "updateMessageInteractionInfo",
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useState } from 'react'
-import { Bell, BellOff } from 'lucide-react'
+import { Bell, BellOff, Volume2 } from 'lucide-react'
 import { api, errorText } from './api'
+import { DND_SETTING, playMessageSound, readBoolFlag, registerAudioUnlock, SOUND_SETTING, writeBoolFlag } from './sound'
 import { Err, Modal } from './ui'
 
 const PAGE_SETTING = 'telegram-panel-desktop-notifications'
@@ -45,12 +46,34 @@ export function NotificationControl({ demo, onAccount }: { demo: boolean; onAcco
     if (!demo && localStorage.getItem(PUSH_ID)) return 'push'
     return localStorage.getItem(PAGE_SETTING) === '1' ? 'page' : 'off'
   })
+  const [soundEnabled, setSoundEnabled] = useState(() => readBoolFlag(SOUND_SETTING, true))
+  const [dnd, setDnd] = useState(() => readBoolFlag(DND_SETTING, false))
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [pushActive, setPushActive] = useState(false)
 
+  useEffect(() => { registerAudioUnlock() }, [])
+
   const openAccount = useEffectEvent((id: string) => { if (ACCOUNT_ID.test(id)) onAccount(id) })
+  const handleIncoming = useEffectEvent((raw: string) => {
+    if (dnd) return
+    const notice = JSON.parse(raw) as { account: string; name: string; chat: number; silent: boolean }
+    if (soundEnabled && !notice.silent) {
+      playMessageSound()
+    }
+    if (mode === 'page' && document.hidden && supported && Notification.permission === 'granted') {
+      try {
+        const alert = new Notification('Telegram 新消息', {
+          body: notice.name,
+          tag: `telegram:${notice.account}:${notice.chat}`,
+          silent: notice.silent || soundEnabled,
+        })
+        alert.onclick = () => { window.focus(); openAccount(notice.account); alert.close() }
+      } catch { setMode('off') }
+    }
+  })
+
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return
     const receive = (event: MessageEvent) => {
@@ -77,19 +100,24 @@ export function NotificationControl({ demo, onAccount }: { demo: boolean; onAcco
     return () => controller.abort()
   }, [mode])
 
+  const shouldListen = !dnd && (soundEnabled || mode === 'page')
   useEffect(() => {
-    if (mode !== 'page') return
+    if (!shouldListen) return
     const stream = new EventSource('/api/notifications')
-    stream.addEventListener('incoming', (event: MessageEvent<string>) => {
-      if (!document.hidden || Notification.permission !== 'granted') return
-      const notice = JSON.parse(event.data) as { account: string; name: string; chat: number; silent: boolean }
-      try {
-        const alert = new Notification('Telegram 新消息', { body: notice.name, tag: `telegram:${notice.account}:${notice.chat}`, silent: notice.silent })
-        alert.onclick = () => { window.focus(); openAccount(notice.account); alert.close() }
-      } catch { setMode('off') }
-    })
+    stream.addEventListener('incoming', (event: MessageEvent<string>) => handleIncoming(event.data))
     return () => stream.close()
-  }, [mode])
+  }, [shouldListen])
+
+  function toggleSound(next: boolean) {
+    setSoundEnabled(next)
+    writeBoolFlag(SOUND_SETTING, next)
+    if (next && !dnd) playMessageSound(true)
+  }
+
+  function toggleDnd(next: boolean) {
+    setDnd(next)
+    writeBoolFlag(DND_SETTING, next)
+  }
 
   async function change(next: Mode) {
     setBusy(true); setError('')
@@ -126,20 +154,42 @@ export function NotificationControl({ demo, onAccount }: { demo: boolean; onAcco
     finally { setBusy(false) }
   }
 
-  if (!supported) return null
-  const enabled = mode === 'page' || pushActive
+  const enabled = !dnd && (soundEnabled || mode === 'page' || pushActive)
+  const title = dnd ? '免打扰模式已开启（点击管理通知与提示音）' : '消息通知与提示音'
   return <>
-    <button className="icon-button" aria-label="桌面通知" aria-pressed={enabled} title="消息通知" onClick={() => { setError(''); setOpen(true) }}>
-      {enabled ? <Bell size={17} /> : <BellOff size={17} />}</button>
-    {open ? <Modal title="消息通知" onClose={() => { if (!busy) setOpen(false) }}>
+    <button type="button" className={`icon-button${dnd ? ' dnd-active' : ''}`} aria-label="桌面通知" aria-pressed={enabled}
+      title={title} onClick={() => { setError(''); setOpen(true) }}>
+      {enabled ? <Bell size={17} /> : <BellOff size={17} />}
+    </button>
+    {open ? <Modal title="消息通知与提示音" onClose={() => { if (!busy) setOpen(false) }}>
       <div className="form">
+        <div className="notify-section">
+          <div className="notify-section-title">提示音与免打扰</div>
+          <label className="notify-toggle-row">
+            <span>免打扰模式<small>开启后暂停本页新消息提示音与标签页弹窗。</small></span>
+            <input type="checkbox" checked={dnd} onChange={(event) => toggleDnd(event.target.checked)} />
+          </label>
+          <label className="notify-toggle-row">
+            <span>新消息提示音<small>自动遵循 Telegram 对话静音与静默消息设置，免打扰时无声。</small></span>
+            <input type="checkbox" checked={soundEnabled} disabled={dnd} onChange={(event) => toggleSound(event.target.checked)} />
+          </label>
+          <div className="notify-sound-actions">
+            <small className="muted">{dnd ? '当前处于免打扰模式' : soundEnabled ? '收到非静音新消息时播放提示音' : '提示音已关闭'}</small>
+            <button type="button" className="button secondary compact" disabled={dnd} onClick={() => playMessageSound(true)}>
+              <Volume2 size={14} />试听提示音
+            </button>
+          </div>
+        </div>
+
         <p className="muted">闭页推送来自在线账号。需要持续接收的账号可设为常驻。退出管理面板或会话过期后停止推送。</p>
         {demo ? <p className="muted">演示模式可开启标签页提醒。闭页推送在正式 HTTPS 部署中可用。</p> : null}
-        <button className="button primary" disabled={busy || demo || !canPush() || pushActive}
+        {!supported ? <p className="muted">当前页面非安全上下文（HTTPS/localhost），浏览器桌面通知与闭页推送不可用，页面内提示音不受影响。</p> : null}
+        <button type="button" className="button primary" disabled={busy || !supported || demo || !canPush() || pushActive}
           onClick={() => void change('push')}>{pushActive ? '闭页推送已开启' : '开启闭页推送'}</button>
-        <button className="button secondary" disabled={busy || mode === 'page'}
+        <button type="button" className="button secondary" disabled={busy || !supported || mode === 'page'}
           onClick={() => void change('page')}>{mode === 'page' ? '标签页提醒已开启' : '仅开启标签页提醒'}</button>
-        {mode !== 'off' || localStorage.getItem(PUSH_ID) ? <button className="button secondary" disabled={busy} onClick={() => void change('off')}>关闭通知</button> : null}
+        {supported && (mode !== 'off' || localStorage.getItem(PUSH_ID)) ? <button type="button" className="button secondary" disabled={busy}
+          onClick={() => void change('off')}>关闭桌面通知</button> : null}
       </div>
       <Err message={error} />
     </Modal> : null}

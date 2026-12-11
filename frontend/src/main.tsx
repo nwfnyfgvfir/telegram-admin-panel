@@ -1,6 +1,6 @@
 import { StrictMode, Suspense, lazy, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowRight, Cable, CheckCircle2, ChevronRight, CircleAlert, Layers3, LogOut, Menu, MessageCircle, Network, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from 'lucide-react'
+import { Activity, ArrowRight, ArrowUpRight, Cable, CheckCircle2, ChevronRight, CircleAlert, Layers3, LogOut, Menu, MessageCircle, Network, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from 'lucide-react'
 import { Accounts, AccountEditor } from './Accounts'
 import { Gateways } from './Gateways'
 import { NotificationControl } from './NotificationControl'
@@ -12,6 +12,7 @@ import './styles.css'
 
 const Chats = lazy(() => import('./Chats'))
 const logoMark = new URL('./assets/workspace-logo.png', import.meta.url).href
+const GITHUB_REPO_URL = 'https://github.com/nwfnyfgvfir/telegram-admin-panel'
 type View = 'accounts' | 'chats' | 'gateways' | 'nodes'
 const NAV = [
   { key: 'accounts', name: '账号管理', icon: Layers3 },
@@ -19,6 +20,12 @@ const NAV = [
   { key: 'gateways', name: 'Resin 网关', icon: Cable },
   { key: 'nodes', name: '代理节点池', icon: Network },
 ] satisfies { key: View; name: string; icon: typeof Layers3 }[]
+
+function GitHubIcon({ size = 17 }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z" />
+  </svg>
+}
 
 function Brand() {
   return <div className="brand"><img className="brand-icon" src={logoMark} width={43} height={43} alt="" />
@@ -142,6 +149,10 @@ function App() {
       <WorkspaceNav view={view} onNavigate={setView} />
       <div className="sidebar-bottom">
         <div className="runtime-marker"><Activity size={15} /><div><strong>{session.demo ? '演示环境' : '自托管工作台'}</strong><small>{session.demo ? '示例数据仅供预览' : '单管理员'}</small></div></div>
+        <a className="sidebar-repo-link" href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer"
+          title="GitHub 仓库" aria-label="GitHub 仓库">
+          <GitHubIcon size={16} /><span>GitHub 仓库</span><ArrowUpRight size={13} className="sidebar-repo-ext" />
+        </a>
       </div>
     </aside>
     <dialog ref={mobileNav} id="workspace-mobile-nav" className="mobile-nav" aria-label="主菜单"
@@ -155,9 +166,15 @@ function App() {
           if (view !== next) window.scrollTo(0, 0)
           setView(next)
         }} />
-        <div className="mobile-nav-account"><Avatar name={session.username || '管理员'} small />
-          <strong>{session.username || '管理员'}</strong>
-          <button type="button" className="icon-button" aria-label="退出管理面板" title="退出管理面板" onClick={() => void logOut()}><LogOut size={18} /></button>
+        <div className="mobile-nav-footer">
+          <a className="sidebar-repo-link" href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer"
+            title="GitHub 仓库" aria-label="GitHub 仓库">
+            <GitHubIcon size={16} /><span>GitHub 仓库</span><ArrowUpRight size={13} className="sidebar-repo-ext" />
+          </a>
+          <div className="mobile-nav-account"><Avatar name={session.username || '管理员'} small />
+            <strong>{session.username || '管理员'}</strong>
+            <button type="button" className="icon-button" aria-label="退出管理面板" title="退出管理面板" onClick={() => void logOut()}><LogOut size={18} /></button>
+          </div>
         </div>
       </div>
     </dialog>
@@ -176,7 +193,10 @@ function App() {
           </button><span className="breadcrumb-root">工作台</span><ChevronRight size={14} className="breadcrumb-root" /><strong>{nav.name}</strong>
           {data?.version ? <span className="app-version" title="面板版本">v{data.version}</span> : null}
         </div>
-        <div className="top-actions"><button className="icon-button" aria-label="刷新工作台" title="刷新工作台" onClick={() => void refresh()}><RefreshCw size={17} /></button>
+        <div className="top-actions">
+          <a className="icon-button" href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer"
+            aria-label="GitHub 仓库" title="GitHub 仓库"><GitHubIcon size={17} /></a>
+          <button className="icon-button" aria-label="刷新工作台" title="刷新工作台" onClick={() => void refresh()}><RefreshCw size={17} /></button>
           <NotificationControl demo={session.demo} onAccount={setNotificationAccount} />
           <ThemeControl {...appearance} />
           <span className="top-divider" /><div className="top-account"><Avatar name={session.username || '管理员'} small /><span className="admin-name">{session.username}</span>

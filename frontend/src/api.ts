@@ -144,6 +144,7 @@ export type Chat = {
   type: { '@type': string; user_id?: number; is_channel?: boolean }
   view_as_topics?: boolean
   is_marked_as_unread?: boolean
+  notification_settings?: { mute_for?: number; use_default_mute_for?: boolean }
   positions?: { is_pinned: boolean; list: { '@type': string; chat_folder_id?: number } }[]
 }
 export type SponsoredMessage = { message_id: number; content: Content; sponsor?: { url?: string; info?: string }; title?: string; button_text?: string }
