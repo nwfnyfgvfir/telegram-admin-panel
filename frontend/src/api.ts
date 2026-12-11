@@ -4,7 +4,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function apiResponse(path: string, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers)
   headers.set('X-Panel-Request', '1')
   if (typeof options.body === 'string') headers.set('Content-Type', 'application/json')
@@ -18,6 +18,11 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
         : '请求失败，请检查连接或输入。'
     throw new ApiError(response.status, message, detail)
   }
+  return response
+}
+
+export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await apiResponse(path, options)
   return response.json() as Promise<T>
 }
 

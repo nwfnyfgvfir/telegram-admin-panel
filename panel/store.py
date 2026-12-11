@@ -26,6 +26,11 @@ ACCOUNT_SELECT = (
 )
 
 
+def proxy_signature(config: dict) -> bytes:
+    encoded = json.dumps(config, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).digest()
+
+
 class Store:
     def __init__(self, directory: Path, key: bytes) -> None:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -65,6 +70,10 @@ class Store:
                     user_agent TEXT NOT NULL,
                     browser_locale TEXT NOT NULL,
                     created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS restored_session_keys (
+                    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                    database_secret BLOB NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS sessions (
                     digest TEXT PRIMARY KEY,
@@ -139,6 +148,13 @@ class Store:
         key = hmac.digest(self.key, f"{purpose}:{account_id}".encode(), "sha256")
         return base64.urlsafe_b64encode(key).decode()
 
+    def telegram_database_key(self, account_id: str) -> str:
+        with self.connection() as db:
+            row = db.execute("SELECT database_secret FROM restored_session_keys WHERE account_id = ?", (account_id,)).fetchone()
+        if row is not None:
+            return self._unseal(f"tdlib:{account_id}", row["database_secret"])
+        return self.account_key(account_id, "tdlib")
+
     def init_demo_drafts(self) -> None:
         with self.connection() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS demo_drafts (
@@ -207,13 +223,26 @@ class Store:
         with self.connection() as db:
             return db.execute("DELETE FROM gateways WHERE id = ?", (gateway_id,)).rowcount == 1
 
-    def save_proxy_nodes(self, nodes: list[dict]) -> list[dict]:
+    def save_proxy_nodes(self, nodes: list[dict]) -> tuple[list[dict], int]:
         saved = []
+        duplicates = 0
+        if not nodes:
+            return saved, duplicates
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT count(*) FROM proxy_nodes").fetchone()[0] + len(nodes) > 1000:
-                raise LimitReached
+            existing = db.execute("SELECT id, config_secret FROM proxy_nodes").fetchall()
+            signatures = {
+                proxy_signature(json.loads(self._unseal(f"node:{identity}", secret)))
+                for identity, secret in existing
+            }
             for node in nodes:
+                signature = proxy_signature(node["config"])
+                if signature in signatures:
+                    duplicates += 1
+                    continue
+                if len(existing) + len(saved) >= 1000:
+                    raise LimitReached
+                signatures.add(signature)
                 identity, revision = str(uuid.uuid4()), uuid.uuid4().hex
                 db.execute("INSERT INTO proxy_nodes VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", (
                     identity, node["name"], node["config"]["type"], node["host"], node["port"], revision,
@@ -221,7 +250,7 @@ class Store:
                 ))
                 saved.append({"id": identity, "name": node["name"], "protocol": node["config"]["type"],
                               "host": node["host"], "port": node["port"], "check": None})
-        return saved
+        return saved, duplicates
 
     def proxy_nodes(self) -> list[dict]:
         with self.connection() as db:
@@ -260,9 +289,22 @@ class Store:
             return db.execute("UPDATE proxy_nodes SET last_check = ? WHERE id = ? AND revision = ?",
                               (json.dumps(check), identity, revision)).rowcount == 1
 
-    def delete_proxy_node(self, identity: str) -> bool:
+    def delete_proxy_nodes(self, identities: list[str]) -> dict[str, list[str]]:
+        deleted, bound, missing = [], [], []
         with self.connection() as db:
-            return db.execute("DELETE FROM proxy_nodes WHERE id = ?", (identity,)).rowcount == 1
+            for identity in dict.fromkeys(identities):
+                removed = db.execute("""
+                    DELETE FROM proxy_nodes WHERE id = ? AND NOT EXISTS (
+                        SELECT 1 FROM account_nodes WHERE node_id = proxy_nodes.id
+                    )
+                """, (identity,)).rowcount
+                if removed:
+                    deleted.append(identity)
+                elif db.execute("SELECT 1 FROM proxy_nodes WHERE id = ?", (identity,)).fetchone():
+                    bound.append(identity)
+                else:
+                    missing.append(identity)
+        return {"deleted": deleted, "bound": bound, "missing": missing}
 
     def create_account(self, name: str, grouping: str, gateway_id: str | None, limit: int, *,
                        proxy_node_id: str | None = None) -> dict:
@@ -307,6 +349,31 @@ class Store:
             )
             row = db.execute(f"SELECT {columns} FROM account_devices WHERE account_id = ?", (account_id,)).fetchone()
         return dict(row) if row is not None else None
+
+    def reserve_restored_storage(self, account_id: str, cleanup_at: float) -> None:
+        # A failed or interrupted installation can leave a worker directory without an account.
+        with self.connection() as db:
+            db.execute("INSERT INTO account_cleanup (account_id, worker, retry_at) VALUES (?, 'telegram', ?)",
+                       (account_id, cleanup_at))
+
+    def restore_account(self, account_id: str, snapshot: dict, limit: int) -> dict:
+        now = int(time.time())
+        columns = ", ".join(DEVICE_FIELDS)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT count(*) FROM accounts").fetchone()[0] >= limit:
+                raise LimitReached
+            db.execute("""
+                INSERT INTO accounts (id, name, grouping, telegram_id, telegram_name, username, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (account_id, snapshot["name"], snapshot["grouping"], snapshot["telegram_id"],
+                  snapshot["telegram_name"], snapshot["username"], now))
+            db.execute(f"INSERT INTO account_devices (account_id, {columns}, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (account_id, *(snapshot["device"][field] for field in DEVICE_FIELDS), now))
+            db.execute("INSERT INTO restored_session_keys VALUES (?, ?)",
+                       (account_id, self._seal(f"tdlib:{account_id}", snapshot["database_key"])))
+            db.execute("DELETE FROM account_cleanup WHERE account_id = ? AND worker = 'telegram'", (account_id,))
+        return self.account(account_id)
 
     def account(self, account_id: str) -> dict | None:
         with self.connection() as db:

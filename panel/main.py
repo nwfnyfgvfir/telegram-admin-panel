@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
 from panel import __version__
+from panel.account_backups import router as account_backup_router
 from panel.choices import router as choices_router
 from panel.config import Settings
 from panel.demo import DemoRuntime, seed
@@ -56,6 +57,7 @@ class Panel:
         self.payments: dict[str, dict] = {}
         self.uploads: dict[tuple[str, str], dict] = {}
         self.page_lock = asyncio.Lock()
+        self.session_backup_lock = asyncio.Lock()
         self.proxy_edit_lock = asyncio.Lock()
         self.proxy_check_limit = asyncio.Semaphore(5)
         self.draft_locks = tuple(asyncio.Lock() for _ in range(64))
@@ -97,14 +99,18 @@ class Panel:
                 await asyncio.wait_for(self.cleanup_requested.wait(), 5)
 
     async def clean_account_storage(self, account: str, worker: str) -> None:
-        try:
-            removed = await self.remote.remove_storage(account, worker)
-        except (HTTPException, ValueError, KeyError, TypeError):
-            removed = False
-        if removed:
-            self.store.finish_account_cleanup(account, worker)
-        else:
-            self.store.defer_account_cleanup(account, worker, time.time() + ACCOUNT_CLEANUP_RETRY_SECONDS)
+        async with self.pool.lock(account):
+            if self.store.account(account) is not None:
+                self.store.finish_account_cleanup(account, worker)
+                return
+            try:
+                removed = await self.remote.remove_storage(account, worker)
+            except (HTTPException, ValueError, KeyError, TypeError):
+                removed = False
+            if removed:
+                self.store.finish_account_cleanup(account, worker)
+            else:
+                self.store.defer_account_cleanup(account, worker, time.time() + ACCOUNT_CLEANUP_RETRY_SECONDS)
 
     async def expire_pages(self) -> None:
         while True:
@@ -510,6 +516,7 @@ async def remove_account(request: Request, account: AccountId):
 
 
 app.include_router(api)
+app.include_router(account_backup_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(telegram_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(choices_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(egress_location_router, prefix="/api", dependencies=[Depends(session)])

@@ -12,6 +12,7 @@ from panel.device import tdlib_device
 from panel.diagnostics import AUTH_STATES, AccountDiagnostics, diagnostic_error
 from panel.media import MediaEdit
 from panel.resin import Broker, RouteUnavailable
+from panel.session_backup import SESSION_LIMIT, read_limited
 from panel.store import Store
 
 
@@ -63,6 +64,27 @@ class RemoteRuntime:
                     else f"{self.settings.browser_runtime.rstrip('/')}/internal/storage/{account_id}")
         result = await self.request("DELETE", endpoint)
         return isinstance(result, dict) and result.get("removed") is True
+
+    async def read_login_backup(self, account_id: str) -> tuple[bytes, bool]:
+        try:
+            async with self.http.stream("GET", f"{self.telegram(account_id)}/login-backup", timeout=35) as response:
+                if response.is_error:
+                    if response.status_code in {404, 409, 413, 503}:
+                        await response.aread()
+                        raise HTTPException(response.status_code, response.json()["detail"])
+                    raise HTTPException(503, "Telegram 工作进程暂时无法读取登录库")
+                test_dc = response.headers.get("x-telegram-test-dc")
+                if test_dc not in {"0", "1"}:
+                    raise HTTPException(503, "Telegram 工作进程未返回有效的登录库")
+                return await read_limited(response.aiter_bytes(), SESSION_LIMIT), test_dc == "1"
+        except (httpx.HTTPError, ValueError, KeyError):
+            raise HTTPException(503, "Telegram 工作进程暂时无法读取登录库") from None
+
+    async def install_login_backup(self, account_id: str, data: bytes, test_dc: bool) -> None:
+        result = await self.request("PUT", f"{self.telegram(account_id)}/login-backup", content=data, timeout=35,
+                                    headers={"X-Telegram-Test-DC": "1" if test_dc else "0"})
+        if result.get("restored") is not True:
+            raise HTTPException(503, "Telegram 工作进程未确认登录库写入")
 
     async def states(self) -> dict:
         return await self.request("GET", self.telegram())
@@ -208,7 +230,7 @@ class AccountPool:
                     await self.broker.account_route(account)
                 self.record_diagnostic(account_id, "info", "正在连接 Telegram 工作进程")
                 response = await self.runtime.start(
-                    account_id, self.store.account_key(account_id, "tdlib"), self.store.account_key(account_id, "socks"), device,
+                    account_id, self.store.telegram_database_key(account_id), self.store.account_key(account_id, "socks"), device,
                 )
                 self.active[account_id]["state"] = response
                 self.record_diagnostic(account_id, "info", "Telegram 工作进程已响应")

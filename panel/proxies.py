@@ -1,5 +1,4 @@
 import asyncio
-import sqlite3
 import time
 import uuid
 
@@ -17,6 +16,10 @@ router = APIRouter()
 
 class NodeImport(Input):
     content: str = Field(min_length=1, max_length=196608)
+
+
+class NodeRemoval(Input):
+    node_ids: list[uuid.UUID] = Field(min_length=1, max_length=1000)
 
 
 class NodeEdit(Input):
@@ -43,12 +46,12 @@ def node_record(name: str, config: dict) -> dict:
 async def add_nodes(request: Request, body: NodeImport):
     try:
         parsed, errors = import_nodes(body.content)
-        nodes = request.app.state.panel.store.save_proxy_nodes([node_record(name, config) for name, config in parsed])
+        nodes, duplicates = request.app.state.panel.store.save_proxy_nodes([node_record(name, config) for name, config in parsed])
     except InvalidNode as error:
         raise HTTPException(422, str(error)) from None
     except LimitReached:
         raise HTTPException(409, "节点池最多保存 1,000 个节点") from None
-    return {"items": nodes, "errors": errors}
+    return {"items": nodes, "duplicates": duplicates, "errors": errors}
 
 
 async def reconnect_node_accounts(panel, node_id: str) -> list[str]:
@@ -142,9 +145,16 @@ async def check_node(request: Request, node_id: uuid.UUID):
 async def remove_node(request: Request, node_id: uuid.UUID):
     panel = request.app.state.panel
     async with panel.proxy_edit_lock:
-        try:
-            if not panel.store.delete_proxy_node(str(node_id)):
-                raise HTTPException(404, "代理节点不存在")
-        except sqlite3.IntegrityError:
-            raise HTTPException(409, "此节点仍绑定账号，请先为账号更换出口") from None
+        result = panel.store.delete_proxy_nodes([str(node_id)])
+    if result["bound"]:
+        raise HTTPException(409, "此节点仍绑定账号，请先为账号更换出口")
+    if result["missing"]:
+        raise HTTPException(404, "代理节点不存在")
     return {"deleted": True}
+
+
+@router.delete("/proxy-nodes")
+async def remove_nodes(request: Request, body: NodeRemoval):
+    panel = request.app.state.panel
+    async with panel.proxy_edit_lock:
+        return panel.store.delete_proxy_nodes([str(node_id) for node_id in body.node_ids])

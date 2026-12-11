@@ -4,6 +4,7 @@ import { api, errorText, post, type Action, type ActionField, type Chat, type Fo
 import { uploadAttachment } from './MediaTools'
 import { ContactImport } from './ContactImport'
 import { choiceEndpoint, EntityPicker, type Choice, type ChoiceKind } from './EntityPicker'
+import { LoginDevices } from './LoginDevices'
 import { MiniAppScanner } from './MiniAppScanner'
 import { browserLink, Empty, Err, Modal } from './ui'
 
@@ -40,13 +41,13 @@ const USER_CONTEXT: Record<string, [ChoiceKind, string]> = {
   demote: ['admins', '管理员'], review_request: ['requests', '入群申请人'],
 }
 const LIST_ACTIONS: Record<string, [ChoiceKind, string]> = {
-  contacts: ['contacts', '联系人'], blocked: ['blocked', '黑名单'], sessions: ['sessions', '登录设备'],
+  contacts: ['contacts', '联系人'], blocked: ['blocked', '黑名单'],
   connected_websites: ['websites', '授权网站'], chat_admins: ['admins', '管理员'], join_requests: ['requests', '入群申请人'],
   forums: ['topics', '群组话题'], stories: ['stories', '故事'], story_albums: ['story-albums', '故事相册'],
 }
 const LIST_SHORTCUTS: Record<string, string[]> = {
   contacts: ['new_direct', 'new_secret', 'delete_contact'], blocked: ['unblock'],
-  sessions: ['terminate'], connected_websites: ['disconnect_website'], chat_admins: ['demote'], join_requests: ['review_request'],
+  connected_websites: ['disconnect_website'], chat_admins: ['demote'], join_requests: ['review_request'],
   forums: ['rename_topic', 'close_topic', 'pin_topic', 'delete_topic'], stories: ['open_story', 'reaction_story'],
   story_albums: ['album_story_order'],
 }
@@ -253,6 +254,8 @@ export function AccountTools({ path, scope, chatId, topic, initialAction, onClos
     finally { setBusy(false) }
   }
   const list = selected ? LIST_ACTIONS[selected.id] : undefined
+  const showingDevices = selected?.id === 'sessions'
+  const terminateDevice = showingDevices ? actions.find((action) => action.id === 'terminate') : undefined
   const listChoice = choiceValues.list?.[0]
   const folderReady = selected?.id !== 'folder_edit' || Boolean(folderId && folderDefaults && !loadingFolder)
   return <Modal title={scope === 'account' ? 'Telegram 工具' : '对话工具'} onClose={onClose} wide>
@@ -263,10 +266,13 @@ export function AccountTools({ path, scope, chatId, topic, initialAction, onClos
       {scope === 'account' ? <button className="button text-danger compact" onClick={() => setLogOut(true)}>退出 Telegram 会话</button> : null}</div>
     {logOut ? <div className="confirm-box"><p>此操作将结束此面板的 Telegram 授权。</p><button className="button danger compact" onClick={onLogout}>确认退出</button>
       <button className="button secondary compact" onClick={() => setLogOut(false)}>取消</button></div> : null}
-    <div className="tools-layout">
+    <div className={`tools-layout${showingDevices ? ' showing-devices' : ''}`}>
       <div className="tools-list">{actions.map((item) => <button key={item.id} type="button" disabled={busy}
         className={selected?.id === item.id ? 'selected' : ''} onClick={() => choose(item)}>{item.label}</button>)}</div>
-      <div className="tool-detail">{selected && list ? <div className="form" key={selected.id}>
+      <div className="tool-detail">{showingDevices ? <LoginDevices key={path} path={path} onTerminate={terminateDevice ? (choice) => {
+        choose(terminateDevice)
+        setChoiceValues({ session_id: [choice] })
+      } : undefined} /> : selected && list ? <div className="form" key={selected.id}>
         <h3>{selected.label}</h3>
         {selected.id === 'join_requests' ? <label>按邀请链接筛选<input type="url" value={inviteFilter}
           placeholder="所有邀请链接" onChange={(event) => { setInviteFilter(event.target.value); setChoiceValues({}) }} /></label> : null}
@@ -274,7 +280,7 @@ export function AccountTools({ path, scope, chatId, topic, initialAction, onClos
           inviteLink={inviteFilter.trim()}
           onChange={(items) => setChoiceValues({ list: items })} initialOpen />
         {listChoice ? <div className="tool-shortcuts">{actions.filter((action) => LIST_SHORTCUTS[selected.id]?.includes(action.id))
-          .filter((action) => action.id !== 'terminate' || !listChoice.current).map((action) =>
+          .map((action) =>
             <button type="button" key={action.id} className="button secondary compact" onClick={() => {
               choose(action)
               const field = action.fields.find((candidate) => entitySpec(action.id, candidate.name))

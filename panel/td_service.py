@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 import uuid
@@ -13,12 +14,13 @@ from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from panel.config import read_internal_token, wait_internal_token
 from panel.device import validate_tdlib_device
 from panel.media import MediaEdit, prepare_media
+from panel.session_backup import SESSION_LIMIT, read_limited
 from panel.uploads import Uploads, file_response
 
 
@@ -269,6 +271,51 @@ def environment_credentials() -> dict:
     return {"api_id": int(api_id), "api_hash": api_hash}
 
 
+def account_directory(account: str) -> Path:
+    return Path(os.environ.get("TD_DATA_DIR", "data/tdlib")).resolve() / account
+
+
+def login_file(directory: Path) -> tuple[Path, str]:
+    test_dc = os.environ.get("TG_TEST_DC") == "1"
+    name = "td_test.binlog" if test_dc else "td.binlog"
+    return directory / "tdlib" / name, "1" if test_dc else "0"
+
+
+def read_login_file(path: Path) -> bytes:
+    try:
+        if path.resolve() != path or not stat.S_ISREG(path.stat().st_mode):
+            raise FileNotFoundError
+        with path.open("rb") as source:
+            data = source.read(SESSION_LIMIT + 1)
+    except FileNotFoundError:
+        raise HTTPException(404, "没有找到可备份的 Telegram 登录库") from None
+    except OSError:
+        raise HTTPException(503, "Telegram 登录库暂时无法读取") from None
+    if not data:
+        raise HTTPException(404, "没有找到可备份的 Telegram 登录库")
+    if len(data) > SESSION_LIMIT:
+        raise HTTPException(413, "账号登录备份超出 32 MiB 上限")
+    return data
+
+
+def install_login_file(directory: Path, path: Path, data: bytes) -> None:
+    try:
+        directory.mkdir(mode=0o700)
+    except FileExistsError:
+        raise HTTPException(409, "目标账号已有数据") from None
+    except OSError:
+        raise HTTPException(503, "Telegram 登录库暂时无法写入") from None
+    try:
+        path.parent.mkdir(mode=0o700)
+        with path.open("xb") as destination:
+            destination.write(data)
+            destination.flush()
+            os.fsync(destination.fileno())
+    except OSError:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise HTTPException(503, "Telegram 登录库暂时无法写入") from None
+
+
 @app.get("/internal/health")
 async def health():
     return {"ready": True}
@@ -292,7 +339,7 @@ async def start(request: Request, account_id: uuid.UUID, body: StartClient):
             await stop_worker(workers, account)
         if len(workers) >= int(os.environ.get("PANEL_MAX_ONLINE", "32")):
             raise HTTPException(429, "Telegram 在线容量已满")
-        directory = Path(os.environ.get("TD_DATA_DIR", "data/tdlib")).resolve() / account
+        directory = account_directory(account)
         worker = await TelegramProcess.start(directory, {
             **environment_credentials(), "database_key": body.database_key,
             "proxy": {
@@ -329,11 +376,38 @@ async def stop_worker(workers: dict[str, TelegramProcess], account: str) -> None
 async def remove_storage(request: Request, account_id: uuid.UUID):
     async with request.app.state.lock:
         await stop_worker(request.app.state.clients, str(account_id))
-        root = Path(os.environ.get("TD_DATA_DIR", "data/tdlib")).resolve()
-        target = root / str(account_id)
+        target = account_directory(str(account_id))
         if target.exists():
             await asyncio.to_thread(shutil.rmtree, target)
     return {"removed": True}
+
+
+@app.get("/internal/accounts/{account_id}/login-backup")
+async def read_login_backup(request: Request, account_id: uuid.UUID):
+    account = str(account_id)
+    async with request.app.state.lock:
+        if account in request.app.state.clients:
+            raise HTTPException(409, "请等待 Telegram 会话关闭后重试")
+        path, test_dc = login_file(account_directory(account))
+        data = await asyncio.to_thread(read_login_file, path)
+    return Response(data, media_type="application/octet-stream", headers={"X-Telegram-Test-DC": test_dc})
+
+
+@app.put("/internal/accounts/{account_id}/login-backup")
+async def write_login_backup(request: Request, account_id: uuid.UUID):
+    account = str(account_id)
+    directory = account_directory(account)
+    path, test_dc = login_file(directory)
+    if request.headers.get("x-telegram-test-dc") != test_dc:
+        raise HTTPException(409, "备份与当前 Telegram 环境不匹配，请核对 TG_TEST_DC 设置")
+    data = await read_limited(request.stream(), SESSION_LIMIT)
+    if not data:
+        raise HTTPException(422, "备份内没有 Telegram 登录库")
+    async with request.app.state.lock:
+        if account in request.app.state.clients:
+            raise HTTPException(409, "目标账号仍在运行")
+        await asyncio.to_thread(install_login_file, directory, path, data)
+    return {"restored": True}
 
 
 @app.post("/internal/accounts/{account_id}/call")

@@ -1,6 +1,6 @@
-import { StrictMode, Suspense, lazy, useCallback, useEffect, useState, type FormEvent } from 'react'
+import { StrictMode, Suspense, lazy, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowRight, Cable, CheckCircle2, ChevronRight, CircleAlert, Layers3, LogOut, MessageCircle, Network, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from 'lucide-react'
+import { Activity, ArrowRight, Cable, CheckCircle2, ChevronRight, CircleAlert, Layers3, LogOut, Menu, MessageCircle, Network, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from 'lucide-react'
 import { Accounts, AccountEditor } from './Accounts'
 import { Gateways } from './Gateways'
 import { NotificationControl } from './NotificationControl'
@@ -20,6 +20,14 @@ const NAV = [
 
 function Brand() {
   return <div className="brand"><span className="brand-icon"><Layers3 size={24} strokeWidth={1.8} /></span><div><strong>会话工作台</strong><small>Telegram 管理面板</small></div></div>
+}
+
+function WorkspaceNav({ view, onNavigate }: { view: View; onNavigate: (view: View) => void }) {
+  return <nav aria-label="工作台导航">{NAV.map(({ key, name, icon: Icon }) => <button key={key} type="button"
+    className={`nav-button ${view === key ? 'active' : ''}`} aria-label={name} title={name}
+    aria-current={view === key ? 'page' : undefined} onClick={() => onNavigate(key)}>
+    <Icon size={19} /><span>{name}</span>{view === key ? <ChevronRight size={15} className="nav-arrow" /> : null}
+  </button>)}</nav>
 }
 
 function SignIn({ demo, onSignIn }: { demo: boolean; onSignIn: (session: Session) => void }) {
@@ -49,6 +57,8 @@ function App() {
   const [data, setData] = useState<Workspace | null>(null)
   const [view, setView] = useState<View>('accounts')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const mobileNav = useRef<HTMLDialogElement>(null)
   const [focus, setFocus] = useState<string | null>(null)
   const [editor, setEditor] = useState<Account | 'new' | null>(null)
   const [bootError, setBootError] = useState('')
@@ -62,9 +72,20 @@ function App() {
   }, [])
   useEffect(() => { void getSession() }, [getSession])
   useEffect(() => {
-    const clear = () => { setSession((prior) => prior ? { ...prior, authenticated: false } : prior); setData(null) }
+    const clear = () => {
+      mobileNav.current?.close()
+      setMobileNavOpen(false)
+      setSession((prior) => prior ? { ...prior, authenticated: false } : prior)
+      setData(null)
+    }
     window.addEventListener('panel-session-expired', clear)
     return () => window.removeEventListener('panel-session-expired', clear)
+  }, [])
+  useEffect(() => {
+    const mobile = window.matchMedia('(max-width: 800px), (max-width: 980px) and (max-height: 540px) and (pointer: coarse)')
+    const closeOnDesktop = () => { if (!mobile.matches) mobileNav.current?.close() }
+    mobile.addEventListener('change', closeOnDesktop)
+    return () => mobile.removeEventListener('change', closeOnDesktop)
   }, [])
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try { setData(await api<Workspace>('/state', { signal })) }
@@ -74,7 +95,7 @@ function App() {
   useEffect(() => {
     if (!authenticated || !data || !notificationAccount) return
     const account = data.accounts.find((candidate) => candidate.id === notificationAccount)
-    if (account) { setFocus(account.id); setView('chats') }
+    if (account) { mobileNav.current?.close(); setFocus(account.id); setView('chats') }
     const address = new URL(location.href)
     address.searchParams.delete('account')
     if (address.href !== location.href) history.replaceState(history.state, '', address.href)
@@ -96,6 +117,8 @@ function App() {
   async function logOut() {
     try {
       await api('/session', { method: 'DELETE' })
+      mobileNav.current?.close()
+      setMobileNavOpen(false)
       setSession((prior) => prior ? { ...prior, authenticated: false } : prior)
       setData(null)
       setFocus(null)
@@ -112,15 +135,37 @@ function App() {
   return <div className={`workspace${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
     <aside className="sidebar" id="workspace-sidebar">
       <Brand />
-      <nav aria-label="工作台导航">{NAV.map(({ key, name, icon: Icon }) => <button key={key} className={`nav-button ${view === key ? 'active' : ''}`}
-        aria-label={name} title={name} aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}><Icon size={19} /><span>{name}</span>{view === key ? <ChevronRight size={15} className="nav-arrow" /> : null}</button>)}</nav>
+      <WorkspaceNav view={view} onNavigate={setView} />
       <div className="sidebar-bottom">
         <div className="runtime-marker"><Activity size={15} /><div><strong>{session.demo ? '演示环境' : '自托管工作台'}</strong><small>{session.demo ? '示例数据仅供预览' : '单管理员'}</small></div></div>
       </div>
     </aside>
+    <dialog ref={mobileNav} id="workspace-mobile-nav" className="mobile-nav" aria-label="主菜单"
+      onClose={() => setMobileNavOpen(false)} onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close() }}>
+      <div className="mobile-nav-body">
+        <div className="mobile-nav-heading"><Brand />
+          <button type="button" className="icon-button" aria-label="关闭主菜单" onClick={() => mobileNav.current?.close()}><X size={21} /></button>
+        </div>
+        <WorkspaceNav view={view} onNavigate={(next) => {
+          mobileNav.current?.close()
+          if (view !== next) window.scrollTo(0, 0)
+          setView(next)
+        }} />
+        <div className="mobile-nav-account"><Avatar name={session.username || '管理员'} small />
+          <strong>{session.username || '管理员'}</strong>
+          <button type="button" className="icon-button" aria-label="退出管理面板" title="退出管理面板" onClick={() => void logOut()}><LogOut size={18} /></button>
+        </div>
+      </div>
+    </dialog>
     <div className="main-column">
       <header className="topbar">
         <div className="breadcrumb">
+          <button type="button" className="icon-button mobile-nav-trigger" aria-label="打开主菜单" title="打开主菜单"
+            aria-haspopup="dialog" aria-controls="workspace-mobile-nav" aria-expanded={mobileNavOpen} onClick={() => {
+              if (!mobileNav.current || mobileNav.current.open) return
+              mobileNav.current.showModal()
+              setMobileNavOpen(true)
+            }}><Menu size={22} /></button>
           <button type="button" className="icon-button sidebar-toggle" title={sidebarLabel} aria-label={sidebarLabel} aria-controls="workspace-sidebar"
             aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}>
             {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
@@ -129,17 +174,17 @@ function App() {
         </div>
         <div className="top-actions"><button className="icon-button" aria-label="刷新工作台" title="刷新工作台" onClick={() => void refresh()}><RefreshCw size={17} /></button>
           <NotificationControl demo={session.demo} onAccount={setNotificationAccount} />
-          <span className="top-divider" /><Avatar name={session.username || '管理员'} small /><span className="admin-name">{session.username}</span>
-          <button className="icon-button" aria-label="退出管理面板" title="退出管理面板" onClick={() => void logOut()}><LogOut size={17} /></button></div>
+          <span className="top-divider" /><div className="top-account"><Avatar name={session.username || '管理员'} small /><span className="admin-name">{session.username}</span>
+            <button className="icon-button" aria-label="退出管理面板" title="退出管理面板" onClick={() => void logOut()}><LogOut size={17} /></button></div></div>
       </header>
       <main className={`main-content ${view === 'chats' ? 'chat-content' : ''}`}>
-        {data ? view === 'accounts' ? <Accounts data={data} onNew={() => setEditor('new')} onOpen={openAccount} onDetails={setEditor} onChange={() => void refresh()} notify={notify} />
+        {data ? view === 'accounts' ? <Accounts data={data} demo={session.demo} onNew={() => setEditor('new')} onOpen={openAccount} onDetails={setEditor} onChange={() => void refresh()} notify={notify} />
           : view === 'gateways' ? <Gateways data={data} onChange={() => void refresh()} notify={notify} />
           : view === 'nodes' ? <ProxyNodes data={data} onChange={() => void refresh()} notify={notify} />
           : <Suspense fallback={<div className="boot">加载对话…</div>}><Chats data={data} selected={focus} onSelect={setFocus} notify={notify} onAccountSettings={setEditor} /></Suspense>
           : <div className="boot">加载工作台…</div>}
       </main>
-      {data && editor ? <AccountEditor key={editor === 'new' ? 'new' : editor.id} account={editingAccount}
+      {data && editor ? <AccountEditor key={editor === 'new' ? 'new' : editor.id} account={editingAccount} demo={session.demo}
         gateways={data.gateways} nodes={data.proxy_nodes ?? []} onClose={() => setEditor(null)} onSaved={() => void refresh()} notify={notify} /> : null}
     </div>
     {toast ? <div className={`toast ${toast.kind === 'error' ? 'toast-error' : ''}`} role="status">

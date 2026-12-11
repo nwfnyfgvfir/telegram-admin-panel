@@ -73,7 +73,7 @@ chmod 600 .env
 
 ```dotenv
 # 预构建 GHCR 镜像地址与版本标签
-PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.9
+PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.10
 
 # 对外访问的 HTTPS 域名（不要加 https://，也不要带路径；如使用非 443 端口写 panel.example.com:8443）
 # 必须与 Nginx 的对外访问地址一致，否则登录和 WebSocket 会因 Origin 校验被拒
@@ -210,8 +210,10 @@ curl https://panel.example.com/api/health
 1. **登录管理面板**：浏览器打开 `https://<你的 PANEL_DOMAIN>`，使用 `.env` 中的 `PANEL_ADMIN_USERNAME` 与 `PANEL_ADMIN_PASSWORD` 登录。
 2. **配置代理出口**：
    - 进入 **「代理节点池」→「导入节点」**，每行粘贴一条分享链接，也可粘贴 Base64 订阅正文、Xray 的 JSON、JSONC、YAML、TOML，或 sing-box JSON。Xray 配置可提供一个出站、出站列表，或含 `outbounds` 的配置文件。面板提取独立代理出站，使用自己的账号中继。
+   - 导入时按连接配置跳过重复项，节点名称不同也会去重。连接配置不同的节点会分别保留。
    - 镜像中的 Xray-core 支持导入 VLESS、VMess、Shadowsocks、Trojan、SOCKS、HTTP、Hysteria 2、WireGuard 与 MASQUE 原生出站。节点池也支持 sing-box 的 Hysteria、TUIC、AnyTLS、SSH、NaiveProxy 和 Snell 等协议。配置需与所用内核版本匹配，文件引用、脚本以及依赖其他出站的代理链需在节点提供方侧处理。
    - 点击 **「检测出口」**，查看经该节点发出 HTTPS 请求后的公网出口 IP 和请求耗时。点击 **「编辑」** 可改名称、服务器或端口，也可粘贴新的连接配置。
+   - 勾选节点或全选当前筛选结果，可批量检测出口。批量删除会要求确认，并保留仍绑定账号的节点。
    - VLESS + XHTTP 的独立下载端点由分享链接 `extra.downloadSettings` 或 Xray 配置声明。使用 `auto`、`packet-up` 或 `stream-up`。分享链接的 `fm` 对应出站 `streamSettings.finalmask`，下载端点也可配置自己的 `finalmask`。
    - 进入左侧 **「Resin 网关」**，填写 SOCKS5 主机、端口、Platform 和代理令牌。点击 **「检测代理」**，面板会经过代理发出 HTTPS 请求并显示出口 IP。
    - 点击网关卡片上的 **「编辑」** 可更新配置。编辑时令牌留空会继续使用已保存的值。代理连接参数变更后，绑定账号的旧代理连接会关闭，并在下次连接时使用新配置。
@@ -247,7 +249,7 @@ conda run -n telegram-admin-panel docker compose ps
 
 | 变量名 | 必填 | 格式与校验要求 | 说明与注意事项 |
 | --- | --- | --- | --- |
-| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.9` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
+| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.10` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
 | `PANEL_DOMAIN` | 是 | 对外 HTTPS 主机名（如 `panel.example.com` 或 `panel.example.com:8443`） | 生成 `PANEL_PUBLIC_ORIGIN=https://<PANEL_DOMAIN>` 用于 Origin 校验与 Web Push。必须与外部 Nginx 对外地址一致，**不要**加 `https://` 或路径 |
 | `PANEL_BIND` | 否 | `<IP>:<端口>`（默认 `127.0.0.1:8000`） | `panel` 容器映射到宿主机的监听地址。默认仅监听本机回环供本机 Nginx 反代；如端口冲突可改为 `127.0.0.1:8080` |
 | `PANEL_ADMIN_USERNAME` | 否 | 字符串（默认 `admin`） | 面板管理员登录用户名 |
@@ -271,12 +273,12 @@ conda run -n telegram-admin-panel docker compose ps
 ### 发布新版本镜像
 
 ```bash
-git tag v0.1.9
-git push origin v0.1.9
+git tag v0.1.10
+git push origin v0.1.10
 ```
 
 推送后工作流会自动生成并推送以下标签：
-- 稳定语义化版本（如 `v0.1.9`）：同时推送 `v0.1.9`、`0.1.9`、`0.1` 与 `latest`；
+- 稳定语义化版本（如 `v0.1.10`）：同时推送 `v0.1.10`、`0.1.10`、`0.1` 与 `latest`；
 - 预发布版本（如 `v0.1.0-rc.1`）：推送 `v0.1.0-rc.1` 与 `0.1.0-rc.1`（不覆盖 `latest`）；
 - 也可在 GitHub 仓库的 **Actions → Publish Docker image to GHCR** 页面点击 **Run workflow** 手动触发构建（生成 `sha-<commit>` 标签）。
 
@@ -300,6 +302,10 @@ git push origin v0.1.9
   ```
 
 ### 备份与恢复要点
+
+在 **「账号设置 → 备份登录凭据」** 可下载单个账号的加密 `.tgbackup` 文件。面板会短暂断开该账号以读取 TDLib 登录库。备份需要管理员密码和单独的备份密码。
+
+在目标面板的 **「账号管理 → 还原登录凭据」** 上传备份并输入备份密码。还原会新增账号，保留目标面板上的已有账号。完成后为账号绑定目标面板的代理出口，再连接会话。迁移时先在源面板断开该账号的连接，避免两端同时使用同一会话。Telegram 已撤销或过期的会话需要重新登录。
 
 完整备份应包含 Compose 文件同级的 `data/` 和 `.env`。复制到新机器时保留权限和数字所有者（数据子目录使用 UID/GID `10001:10001`），并一起复制 `compose.yaml` 和 `chromium-seccomp.json`。主密钥必须与原数据库配套。
 

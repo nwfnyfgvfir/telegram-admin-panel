@@ -1,5 +1,6 @@
 import { useDeferredValue, useEffect, useState, type FormEvent } from 'react'
-import { Activity, ArrowUpRight, Check, ChevronLeft, ChevronRight, CirclePlus, Layers3, Plus, Radio, Search, Server, Settings2 } from 'lucide-react'
+import { Activity, ArrowUpRight, Check, ChevronLeft, ChevronRight, CirclePlus, Download, Layers3, Plus, Radio, Search, Server, Settings2, Upload } from 'lucide-react'
+import { AccountLoginBackup } from './AccountLoginBackup'
 import { api, errorText, patch, post, type Account, type AccountDetail, type Egress, type Gateway, type Notify, type ProxyNode, type Workspace } from './api'
 import { proxyBindings, ProxySelect } from './ProxyNodes'
 import { Avatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill } from './ui'
@@ -7,9 +8,9 @@ import { Avatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill } from './u
 const PAGE_SIZE = 8
 type AccountFormState = { name: string; grouping: string; proxy: string }
 
-export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
+export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notify }: {
   data: Workspace; onOpen: (account: Account) => void; onDetails: (account: Account) => void; onNew: () => void
-  onChange: () => void; notify: Notify
+  demo: boolean; onChange: () => void; notify: Notify
 }) {
   const [raw, setRaw] = useState('')
   const [group, setGroup] = useState('')
@@ -17,6 +18,7 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
   const [page, setPage] = useState(0)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [bulk, setBulk] = useState(false)
+  const [restoring, setRestoring] = useState(false)
   const query = useDeferredValue(raw).trim().toLowerCase()
   const groups = [...new Set(data.accounts.map((account) => account.grouping).filter(Boolean))].sort()
   const gateways = new Map(data.gateways.map((gateway) => [gateway.id, gateway]))
@@ -50,8 +52,17 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
         <h1>账号管理</h1><p>查看会话状态、常驻设置和代理出口。</p>
         {data.pending_account_cleanups > 0 ? <p role="status">有 {data.pending_account_cleanups} 个已移除账号的服务器数据待清理。</p> : null}
       </div>
-      <button className="button primary" onClick={onNew}><Plus size={18} />添加账号</button>
+      <div className="account-title-actions">
+        {!demo ? <button className="button secondary" onClick={() => setRestoring(true)}><Upload size={17} />还原登录凭据</button> : null}
+        <button className="button primary" onClick={onNew}><Plus size={18} />添加账号</button>
+      </div>
     </section>
+    {restoring ? <AccountLoginBackup onClose={() => setRestoring(false)} onComplete={(account) => {
+      setRestoring(false)
+      onChange()
+      if (account) onDetails(account)
+      notify('登录凭据已还原，请绑定代理出口后连接')
+    }} /> : null}
     <div className="metrics">
       <Metric icon={<Layers3 size={20} />} name="账号总数" value={data.accounts.length} note={`容量 ${data.limits.accounts.toLocaleString('zh-CN')} 个`} />
       <Metric icon={<Activity size={20} />} name="在线会话" value={online} note={data.queue ? `${data.queue} 个排队中` : `${pinned} 个设为常驻`} tone="green" />
@@ -83,10 +94,10 @@ export function Accounts({ data, onOpen, onDetails, onNew, onChange, notify }: {
                 onChange={(event) => toggle([account.id], event.target.checked)} /><button className="profile-cell" onClick={() => onDetails(account)}>
                 <Avatar name={account.name} /><span><strong>{account.name}</strong><small>{account.username ? `@${account.username}` : account.telegram_name || (account.telegram_id ? '已授权' : '尚未授权')}</small></span>
               </button></div></td>
-              <td>{account.grouping ? <span className="group-tag">{account.grouping}</span> : <span className="muted">—</span>}</td>
+              <td data-empty={!account.grouping}>{account.grouping ? <span className="group-tag">{account.grouping}</span> : <span className="muted">—</span>}</td>
               <td><StatusPill status={account.status} />{account.pinned ? <span className="resident" title="常驻"><Radio size={13} /></span> : null}</td>
               <td>{proxy ? <span className="gateway-cell"><Server size={15} />{proxy.name}</span> : <span className="muted">未绑定</span>}</td>
-              <td><ExitValue route={account.egress} /></td>
+              <td data-empty={!account.egress?.ip}><ExitValue route={account.egress} /></td>
               <td><div className="row-actions">
                 <button className="icon-button" title="账号设置" aria-label={`${account.name}的账号设置`} onClick={() => onDetails(account)}><Settings2 size={17} /></button>
                 <button className="row-open" onClick={() => onOpen(account)}>打开<ArrowUpRight size={15} /></button>
@@ -194,8 +205,8 @@ function AccountIdentity({ account }: { account: Account }) {
   </section>
 }
 
-export function AccountEditor({ account, gateways, nodes, onClose, onSaved, notify }: {
-  account?: Account; gateways: Gateway[]; nodes: ProxyNode[]; onClose: () => void; onSaved: () => void; notify: Notify
+export function AccountEditor({ account, demo, gateways, nodes, onClose, onSaved, notify }: {
+  account?: Account; demo: boolean; gateways: Gateway[]; nodes: ProxyNode[]; onClose: () => void; onSaved: () => void; notify: Notify
 }) {
   const [form, setForm] = useState<AccountFormState>({
     name: account?.name ?? '', grouping: account?.grouping ?? '',
@@ -206,6 +217,7 @@ export function AccountEditor({ account, gateways, nodes, onClose, onSaved, noti
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [backingUp, setBackingUp] = useState(false)
   function field(name: keyof AccountFormState, value: string) { setForm((old) => ({ ...old, [name]: value })) }
   async function save(event: FormEvent) {
     event.preventDefault()
@@ -244,6 +256,11 @@ export function AccountEditor({ account, gateways, nodes, onClose, onSaved, noti
     } catch (error) { setError(errorText(error)) }
     finally { setBusy('') }
   }
+  if (account && backingUp) return <AccountLoginBackup account={account} onClose={() => setBackingUp(false)} onComplete={() => {
+    setBackingUp(false)
+    onSaved()
+    notify('已开始下载加密登录备份')
+  }} />
   return <Modal title={account ? '账号设置' : '添加 Telegram 账号'} description={account?.name} onClose={onClose}>
     {account ? <AccountIdentity account={account} /> : null}
     <form className="form" onSubmit={save}>
@@ -258,6 +275,8 @@ export function AccountEditor({ account, gateways, nodes, onClose, onSaved, noti
         </span>
           <button className="button secondary compact" type="button" disabled={!!busy || !(account.gateway_id || account.proxy_node_id)} onClick={() => void check()}>{busy === 'route' ? '核对中…' : '检测当前出口'}</button>
         </div>
+        {!demo && account.telegram_id ? <button type="button" className="button secondary" disabled={!!busy}
+          onClick={() => setBackingUp(true)}><Download size={16} />备份登录凭据</button> : null}
       </> : null}
       <Err message={error} />
       {confirmDelete ? <div className="confirm-box"><p>账号会从面板移除，服务器上的授权库和网页数据将在后台清理。</p>
