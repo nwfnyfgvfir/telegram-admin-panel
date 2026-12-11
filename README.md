@@ -73,7 +73,7 @@ chmod 600 .env
 
 ```dotenv
 # 预构建 GHCR 镜像地址与版本标签
-PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.10
+PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.11
 
 # 对外访问的 HTTPS 域名（不要加 https://，也不要带路径；如使用非 443 端口写 panel.example.com:8443）
 # 必须与 Nginx 的对外访问地址一致，否则登录和 WebSocket 会因 Origin 校验被拒
@@ -249,7 +249,7 @@ conda run -n telegram-admin-panel docker compose ps
 
 | 变量名 | 必填 | 格式与校验要求 | 说明与注意事项 |
 | --- | --- | --- | --- |
-| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.10` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
+| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.11` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
 | `PANEL_DOMAIN` | 是 | 对外 HTTPS 主机名（如 `panel.example.com` 或 `panel.example.com:8443`） | 生成 `PANEL_PUBLIC_ORIGIN=https://<PANEL_DOMAIN>` 用于 Origin 校验与 Web Push。必须与外部 Nginx 对外地址一致，**不要**加 `https://` 或路径 |
 | `PANEL_BIND` | 否 | `<IP>:<端口>`（默认 `127.0.0.1:8000`） | `panel` 容器映射到宿主机的监听地址。默认仅监听本机回环供本机 Nginx 反代；如端口冲突可改为 `127.0.0.1:8080` |
 | `PANEL_ADMIN_USERNAME` | 否 | 字符串（默认 `admin`） | 面板管理员登录用户名 |
@@ -273,12 +273,12 @@ conda run -n telegram-admin-panel docker compose ps
 ### 发布新版本镜像
 
 ```bash
-git tag v0.1.10
-git push origin v0.1.10
+git tag v0.1.11
+git push origin v0.1.11
 ```
 
 推送后工作流会自动生成并推送以下标签：
-- 稳定语义化版本（如 `v0.1.10`）：同时推送 `v0.1.10`、`0.1.10`、`0.1` 与 `latest`；
+- 稳定语义化版本（如 `v0.1.11`）：同时推送 `v0.1.11`、`0.1.11`、`0.1` 与 `latest`；
 - 预发布版本（如 `v0.1.0-rc.1`）：推送 `v0.1.0-rc.1` 与 `0.1.0-rc.1`（不覆盖 `latest`）；
 - 也可在 GitHub 仓库的 **Actions → Publish Docker image to GHCR** 页面点击 **Run workflow** 手动触发构建（生成 `sha-<commit>` 标签）。
 
@@ -304,6 +304,8 @@ git push origin v0.1.10
 ### 备份与恢复要点
 
 在 **「账号设置 → 备份登录凭据」** 可下载单个账号的加密 `.tgbackup` 文件。面板会短暂断开该账号以读取 TDLib 登录库。备份需要管理员密码和单独的备份密码。
+
+在 **「账号管理」** 勾选账号，或用 **「全选可备份账号」** 跨页选择当前筛选结果中的已授权账号，再点击 **「批量备份」**。下载的 ZIP 包含各账号独立加密的 `.tgbackup` 文件，以及记录成功和跳过情况的备份结果。还原时先解压 ZIP，再上传要恢复的单个文件。
 
 在目标面板的 **「账号管理 → 还原登录凭据」** 上传备份并输入备份密码。还原会新增账号，保留目标面板上的已有账号。完成后为账号绑定目标面板的代理出口，再连接会话。迁移时先在源面板断开该账号的连接，避免两端同时使用同一会话。Telegram 已撤销或过期的会话需要重新登录。
 

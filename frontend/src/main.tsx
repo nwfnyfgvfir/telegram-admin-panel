@@ -5,11 +5,13 @@ import { Accounts, AccountEditor } from './Accounts'
 import { Gateways } from './Gateways'
 import { NotificationControl } from './NotificationControl'
 import { ProxyNodes } from './ProxyNodes'
+import { ThemeControl, useTheme } from './ThemeControl'
 import { api, errorText, post, type Account, type Notify, type Session, type Workspace } from './api'
 import { Avatar, Err } from './ui'
 import './styles.css'
 
 const Chats = lazy(() => import('./Chats'))
+const logoMark = new URL('./assets/workspace-logo.png', import.meta.url).href
 type View = 'accounts' | 'chats' | 'gateways' | 'nodes'
 const NAV = [
   { key: 'accounts', name: '账号管理', icon: Layers3 },
@@ -19,7 +21,8 @@ const NAV = [
 ] satisfies { key: View; name: string; icon: typeof Layers3 }[]
 
 function Brand() {
-  return <div className="brand"><span className="brand-icon"><Layers3 size={24} strokeWidth={1.8} /></span><div><strong>会话工作台</strong><small>Telegram 管理面板</small></div></div>
+  return <div className="brand"><img className="brand-icon" src={logoMark} width={43} height={43} alt="" />
+    <div><strong>会话工作台</strong><small>Telegram 管理面板</small></div></div>
 }
 
 function WorkspaceNav({ view, onNavigate }: { view: View; onNavigate: (view: View) => void }) {
@@ -43,7 +46,7 @@ function SignIn({ demo, onSignIn }: { demo: boolean; onSignIn: (session: Session
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
-  return <main className="sign-in"><div className="sign-in-aside"><Brand /><div className="sign-in-art"><Layers3 strokeWidth={0.7} /></div></div>
+  return <main className="sign-in"><div className="sign-in-aside"><Brand /><div className="sign-in-art"><img src={logoMark} alt="" /></div></div>
     <div className="sign-in-body"><div className="sign-in-card"><h1>登录工作台</h1><p>{demo ? '演示环境使用本地示例账号。' : '使用管理员凭据继续。'}</p>
       <form className="form" onSubmit={authenticate}>
         <label>用户名<input name="username" autoComplete="username" required autoFocus defaultValue={demo ? 'admin' : undefined} /></label>
@@ -53,6 +56,7 @@ function SignIn({ demo, onSignIn }: { demo: boolean; onSignIn: (session: Session
 }
 
 function App() {
+  const appearance = useTheme()
   const [session, setSession] = useState<Session | null>(null)
   const [data, setData] = useState<Workspace | null>(null)
   const [view, setView] = useState<View>('accounts')
@@ -174,6 +178,7 @@ function App() {
         </div>
         <div className="top-actions"><button className="icon-button" aria-label="刷新工作台" title="刷新工作台" onClick={() => void refresh()}><RefreshCw size={17} /></button>
           <NotificationControl demo={session.demo} onAccount={setNotificationAccount} />
+          <ThemeControl {...appearance} />
           <span className="top-divider" /><div className="top-account"><Avatar name={session.username || '管理员'} small /><span className="admin-name">{session.username}</span>
             <button className="icon-button" aria-label="退出管理面板" title="退出管理面板" onClick={() => void logOut()}><LogOut size={17} /></button></div></div>
       </header>

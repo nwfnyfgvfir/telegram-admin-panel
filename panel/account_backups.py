@@ -5,8 +5,11 @@ import time
 import uuid
 from collections import deque
 from datetime import date
+from zipfile import ZipFile
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import Field, ValidationError
 
 from panel.http import AccountId
 from panel.session_backup import (
@@ -19,6 +22,27 @@ from panel.store import LimitReached
 router = APIRouter()
 FORM_LIMIT = 8192
 RESTORE_WINDOW = 120
+
+
+class BatchBackupCredentials(BackupCredentials):
+    account_ids: list[uuid.UUID] = Field(min_length=1, max_length=1000)
+
+
+class ZipOutput:
+    def __init__(self) -> None:
+        self.parts: list[bytes] = []
+
+    def write(self, data: bytes) -> int:
+        if data:
+            self.parts.append(data)
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+    def drain(self) -> list[bytes]:
+        parts, self.parts = self.parts, []
+        return parts
 
 
 def verify_password(request: Request, password: str) -> None:
@@ -51,35 +75,87 @@ def require_backups(panel) -> None:
         raise HTTPException(409, "已有账号登录备份或还原正在进行")
 
 
+async def account_backup(panel, account: str, passphrase: str) -> bytes:
+    async with panel.pool.lock(account):
+        record = panel.account(account)
+        if not record["telegram_id"]:
+            raise HTTPException(409, "账号需要先完成 Telegram 登录")
+        if account in panel.pages:
+            raise HTTPException(409, "请先关闭此账号的隔离浏览器")
+        resume = bool(record["pinned"] or account in panel.pool.active or account in panel.pool.waiting)
+        try:
+            await panel.pool.stop_locked(account)
+            binlog, test_dc = await panel.remote.read_login_backup(account)
+            snapshot = AccountSnapshot.model_validate({
+                **{key: record[key] for key in ("name", "grouping", "telegram_id", "telegram_name", "username")},
+                "device": panel.store.account_device(account),
+                "database_key": panel.store.telegram_database_key(account),
+                "test_dc": test_dc,
+            })
+        except ValidationError:
+            raise HTTPException(422, "此账号的登录资料不完整") from None
+        finally:
+            if resume and (record["gateway_id"] or record["proxy_node_id"]):
+                await panel.pool.enqueue(record)
+    return await asyncio.to_thread(encrypt_snapshot, snapshot, binlog, passphrase)
+
+
 @router.post("/accounts/{account_id}/login-backup")
 async def download_backup(request: Request, account: AccountId):
     panel = request.app.state.panel
     require_backups(panel)
     async with panel.session_backup_lock:
         options = await credentials(request, BackupCredentials, FORM_LIMIT)
-        async with panel.pool.lock(account):
-            record = panel.account(account)
-            if not record["telegram_id"]:
-                raise HTTPException(409, "账号需要先完成 Telegram 登录")
-            if account in panel.pages:
-                raise HTTPException(409, "请先关闭此账号的隔离浏览器")
-            resume = bool(record["pinned"] or account in panel.pool.active or account in panel.pool.waiting)
-            try:
-                await panel.pool.stop_locked(account)
-                binlog, test_dc = await panel.remote.read_login_backup(account)
-                snapshot = AccountSnapshot.model_validate({
-                    **{key: record[key] for key in ("name", "grouping", "telegram_id", "telegram_name", "username")},
-                    "device": panel.store.account_device(account),
-                    "database_key": panel.store.telegram_database_key(account),
-                    "test_dc": test_dc,
-                })
-            finally:
-                if resume and (record["gateway_id"] or record["proxy_node_id"]):
-                    await panel.pool.enqueue(record)
-        content = await asyncio.to_thread(encrypt_snapshot, snapshot, binlog, options.passphrase)
+        content = await account_backup(panel, account, options.passphrase)
     filename = f"telegram-login-{date.today().isoformat()}-{account[:8]}.tgbackup"
     return Response(content, media_type="application/octet-stream", headers={
         "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "private, no-store",
+    })
+
+
+@router.post("/accounts/login-backups")
+async def download_backups(request: Request):
+    panel = request.app.state.panel
+    require_backups(panel)
+    options = await credentials(request, BatchBackupCredentials, FORM_LIMIT + 48_000)
+    selected = list(dict.fromkeys(map(str, options.account_ids)))
+    records = {account["id"]: account for account in panel.store.accounts()}
+    if not any(records.get(account, {}).get("telegram_id") for account in selected):
+        raise HTTPException(409, "所选账号中没有可备份的 Telegram 登录凭据")
+
+    async def archive_content():
+        output = ZipOutput()
+        saved, skipped = [], []
+        async with panel.session_backup_lock:
+            with ZipFile(output, "w") as archive:
+                for index, account in enumerate(selected, 1):
+                    label = " ".join(records.get(account, {}).get("name", f"所选账号 {index}").split())
+                    filename = f"{index:04d}-{account[:8]}.tgbackup"
+                    try:
+                        backup = await account_backup(panel, account, options.passphrase)
+                    except HTTPException as error:
+                        reason = error.detail if isinstance(error.detail, str) else "暂时无法读取 Telegram 登录库"
+                        skipped.append(f"{label} · {reason}")
+                        continue
+                    archive.writestr(filename, backup)
+                    saved.append(f"{filename} · {label}")
+                    del backup
+                    for chunk in output.drain():
+                        yield chunk
+                report = [f"备份成功 {len(saved)} 个，跳过 {len(skipped)} 个。",
+                          "单个 .tgbackup 文件可以在面板的「还原登录凭据」中上传。", ""]
+                if saved:
+                    report += ["已备份", *saved, ""]
+                if skipped:
+                    report += ["跳过的账号", *skipped, ""]
+                archive.writestr("备份结果.txt", "\n".join(report))
+        for chunk in output.drain():
+            yield chunk
+
+    filename = f"telegram-logins-{date.today().isoformat()}.zip"
+    return StreamingResponse(archive_content(), media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "private, no-store",
+        "X-Accel-Buffering": "no",
     })
 
 

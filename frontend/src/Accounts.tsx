@@ -18,6 +18,7 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
   const [page, setPage] = useState(0)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [bulk, setBulk] = useState(false)
+  const [backupIds, setBackupIds] = useState<string[]>([])
   const [restoring, setRestoring] = useState(false)
   const query = useDeferredValue(raw).trim().toLowerCase()
   const groups = [...new Set(data.accounts.map((account) => account.grouping).filter(Boolean))].sort()
@@ -31,15 +32,18 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
   const currentPage = Math.min(page, pageCount - 1)
   const start = currentPage * PAGE_SIZE
   const visible = filtered.slice(start, start + PAGE_SIZE)
-  const accounts = new Set(data.accounts.map((account) => account.id))
-  const selectedIds = [...selected].filter((id) => accounts.has(id))
+  const selectedAccounts = data.accounts.filter((account) => selected.has(account.id))
+  const selectedIds = selectedAccounts.map((account) => account.id)
+  const selectedBackupIds = selectedAccounts.filter((account) => account.telegram_id).map((account) => account.id)
+  const filteredBackupIds = filtered.filter((account) => account.telegram_id).map((account) => account.id)
+  const backupFilterSelected = filteredBackupIds.length > 0 && filteredBackupIds.every((id) => selected.has(id))
   const pageSelected = visible.length > 0 && visible.every((account) => selected.has(account.id))
   function toggle(ids: string[], enabled: boolean) {
     setSelected((prior) => {
       const next = new Set(prior)
       for (const id of ids) {
         if (!enabled) next.delete(id)
-        else if (next.size < 100) next.add(id)
+        else next.add(id)
       }
       return next
     })
@@ -63,6 +67,11 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
       if (account) onDetails(account)
       notify('登录凭据已还原，请绑定代理出口后连接')
     }} /> : null}
+    {backupIds.length ? <AccountLoginBackup accountIds={backupIds} onClose={() => setBackupIds([])} onComplete={() => {
+      setBackupIds([])
+      onChange()
+      notify('批量备份已开始下载，文件内附备份结果')
+    }} /> : null}
     <div className="metrics">
       <Metric icon={<Layers3 size={20} />} name="账号总数" value={data.accounts.length} note={`容量 ${data.limits.accounts.toLocaleString('zh-CN')} 个`} />
       <Metric icon={<Activity size={20} />} name="在线会话" value={online} note={data.queue ? `${data.queue} 个排队中` : `${pinned} 个设为常驻`} tone="green" />
@@ -73,7 +82,8 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
       <div className="panel-bar">
         <div className="panel-label"><h2>账号列表</h2><span>{filtered.length}</span></div>
         <div className="filters">
-          {selectedIds.length ? <button className="button secondary compact" disabled={!gateways.size && !nodes.size} onClick={() => setBulk(true)}>绑定出口 · {selectedIds.length}</button> : null}
+          {selectedIds.length ? <button className="button secondary compact" disabled={selectedIds.length > 100 || (!gateways.size && !nodes.size)}
+            title={selectedIds.length > 100 ? '每次最多绑定 100 个账号' : undefined} onClick={() => setBulk(true)}>绑定出口 · {selectedIds.length}</button> : null}
           <label className="search-field"><Search size={16} /><input aria-label="搜索账号" placeholder="搜索名称或用户名" value={raw} onChange={(e) => { setRaw(e.target.value); setPage(0) }} /></label>
           <select aria-label="筛选账号分组" value={group} onChange={(e) => { setGroup(e.target.value); setPage(0) }}><option value="">全部分组</option>{groups.map((item) => <option key={item}>{item}</option>)}</select>
           <select aria-label="筛选账号状态" value={status} onChange={(e) => { setStatus(e.target.value); setPage(0) }}>
@@ -83,6 +93,15 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
           </select>
         </div>
       </div>
+      {!demo && (filteredBackupIds.length > 0 || selectedBackupIds.length > 0) ? <div className="account-batch-actions">
+        <button className="button secondary compact" type="button" disabled={!filteredBackupIds.length} aria-pressed={backupFilterSelected}
+          title="跨页选择当前筛选结果中已授权的账号" onClick={() => toggle(filteredBackupIds, !backupFilterSelected)}>
+          {backupFilterSelected ? '取消全选可备份账号' : '全选可备份账号'}
+        </button>
+        {selectedBackupIds.length ? <button className="button secondary compact" type="button" onClick={() => setBackupIds(selectedBackupIds)}>
+          <Download size={15} />批量备份 · {selectedBackupIds.length}
+        </button> : null}
+      </div> : null}
       {visible.length ? <div className="table-scroll">
         <table>
           <thead><tr><th><span><input aria-label="选择当前页账号" type="checkbox" checked={pageSelected}
