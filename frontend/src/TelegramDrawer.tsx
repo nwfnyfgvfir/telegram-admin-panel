@@ -32,6 +32,11 @@ import {
 import type { Account } from './api'
 import { Avatar, ExitValue, StatusPill } from './ui'
 
+export type AccountPanelKind =
+  | 'profile' | 'contacts' | 'folders' | 'devices'
+  | 'privacy' | 'password' | 'blocked' | 'websites'
+  | 'new_group' | 'new_channel' | 'new_direct' | 'new_secret' | 'public_chat' | 'join_invite'
+
 export function TelegramDrawer({
   account,
   accounts,
@@ -40,6 +45,7 @@ export function TelegramDrawer({
   onClose,
   onSelectAccount,
   onSavedMessages,
+  onOpenPanel,
   onOpenAction,
   onStoryLibrary,
   onStory,
@@ -56,6 +62,7 @@ export function TelegramDrawer({
   onClose: () => void
   onSelectAccount: (id: string) => void
   onSavedMessages: () => void
+  onOpenPanel: (panel: AccountPanelKind) => void
   onOpenAction: (actionId?: string) => void
   onStoryLibrary: () => void
   onStory: () => void
@@ -71,6 +78,11 @@ export function TelegramDrawer({
   function openTool(actionId?: string) {
     onClose()
     onOpenAction(actionId)
+  }
+
+  function openPanel(panel: AccountPanelKind) {
+    onClose()
+    onOpenPanel(panel)
   }
 
   const subtitle = account.username
@@ -103,9 +115,11 @@ export function TelegramDrawer({
             </span>
             <ChevronDown size={17} className={`tg-drawer-chevron${accountsExpanded ? ' open' : ''}`} />
           </button>
-          <div className="tg-drawer-egress">
-            <ExitValue route={account.egress} />
-          </div>
+          {account.egress?.ip ? (
+            <div className="tg-drawer-egress">
+              <ExitValue route={account.egress} />
+            </div>
+          ) : null}
         </div>
 
         {accountsExpanded ? (
@@ -154,35 +168,35 @@ export function TelegramDrawer({
 
           <div className="tg-drawer-group">
             <div className="tg-drawer-section-label">新建与加入</div>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('new_group')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('new_group')}>
               <Users size={17} /><span>新建群组</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('new_channel')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('new_channel')}>
               <Megaphone size={17} /><span>新建频道</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('new_direct')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('new_direct')}>
               <MessageSquarePlus size={17} /><span>发起私聊</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('new_secret')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('new_secret')}>
               <Lock size={17} /><span>发起秘密聊天</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('public_chat')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('public_chat')}>
               <Compass size={17} /><span>查找公开对话</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('join_invite')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('join_invite')}>
               <Link2 size={17} /><span>通过邀请链接加入</span>
             </button>
           </div>
 
           <div className="tg-drawer-group">
             <div className="tg-drawer-section-label">人脉与内容</div>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('contacts')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('contacts')}>
               <Contact size={17} /><span>联系人</span>
             </button>
             <button type="button" className="tg-drawer-item" onClick={() => openTool('contact_import')}>
               <UserPlus size={17} /><span>导入已选联系人</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('folder_create')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('folders')}>
               <FolderCog size={17} /><span>聊天文件夹管理</span>
             </button>
             <button type="button" className="tg-drawer-item" onClick={() => { onClose(); onMini() }}>
@@ -195,22 +209,22 @@ export function TelegramDrawer({
 
           <div className="tg-drawer-group">
             <div className="tg-drawer-section-label">资料与安全</div>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('profile')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('profile')}>
               <UserCircle size={17} /><span>个人资料</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('sessions')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('devices')}>
               <Laptop size={17} /><span>登录设备</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('privacy')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('privacy')}>
               <Shield size={17} /><span>隐私与权限</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('password_state')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('password')}>
               <KeyRound size={17} /><span>两步验证</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('blocked')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('blocked')}>
               <Ban size={17} /><span>黑名单</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('connected_websites')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('websites')}>
               <Globe size={17} /><span>已授权网站</span>
             </button>
           </div>
@@ -225,7 +239,7 @@ export function TelegramDrawer({
               {diagnosticsEnabled ? <em className="tg-drawer-pill">开启</em> : null}
             </button>
             <button type="button" className="tg-drawer-item" onClick={() => openTool(undefined)}>
-              <Wrench size={17} /><span>全部账号工具</span>
+              <Wrench size={17} /><span>全部账号工具（高级）</span>
             </button>
           </div>
         </div>

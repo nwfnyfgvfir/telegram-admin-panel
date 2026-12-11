@@ -36,7 +36,9 @@ function SessionTime({ timestamp }: { timestamp?: number }) {
   return <time dateTime={date.toISOString()}>{sessionDate.format(date)}{offset ? ` (${offset})` : ''}</time>
 }
 
-function DeviceDetails({ session, onTerminate }: { session: LoginSession; onTerminate?: (choice: Choice) => void }) {
+function DeviceDetails({ session, onTerminate, onConfirm }: {
+  session: LoginSession; onTerminate?: (choice: Choice) => void; onConfirm?: (choice: Choice) => void
+}) {
   const label = session.device_model?.trim() || session.application_name?.trim() || '未知设备'
   const application = [session.application_name, session.application_version].filter(Boolean).join(' ')
   const detail = [session.application_name, session.location].filter(Boolean).join(' · ')
@@ -59,12 +61,18 @@ function DeviceDetails({ session, onTerminate }: { session: LoginSession; onTerm
       {typeof session.can_accept_secret_chats === 'boolean'
         ? <div><dt>接收秘密聊天</dt><dd>{session.can_accept_secret_chats ? '允许' : '关闭'}</dd></div> : null}
     </dl>
-    {session.is_current === false && onTerminate ? <button type="button" className="button text-danger compact"
-      onClick={() => onTerminate({ value: String(session.id), label, detail })}>结束指定设备会话</button> : null}
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+      {session.is_unconfirmed && onConfirm ? <button type="button" className="button primary compact"
+        onClick={() => onConfirm({ value: String(session.id), label, detail })}>确认此登录设备</button> : null}
+      {session.is_current === false && onTerminate ? <button type="button" className="button text-danger compact"
+        onClick={() => onTerminate({ value: String(session.id), label, detail })}>结束指定设备会话</button> : null}
+    </div>
   </li>
 }
 
-export function LoginDevices({ path, onTerminate }: { path: string; onTerminate?: (choice: Choice) => void }) {
+export function LoginDevices({ path, onTerminate, onConfirm }: {
+  path: string; onTerminate?: (choice: Choice) => void; onConfirm?: (choice: Choice) => void
+}) {
   const [sessions, setSessions] = useState<LoginSession[]>([])
   const [requestedAt, setRequestedAt] = useState<number>()
   const [retry, setRetry] = useState(0)
@@ -100,7 +108,7 @@ export function LoginDevices({ path, onTerminate }: { path: string; onTerminate?
     {pending ? <p className="muted" role="status">正在读取登录设备…</p> : null}
     <Err message={error} />
     {sessions.length ? <ul className="login-device-list">
-      {sessions.map((session) => <DeviceDetails key={session.id} session={session} onTerminate={onTerminate} />)}
+      {sessions.map((session) => <DeviceDetails key={session.id} session={session} onTerminate={onTerminate} onConfirm={onConfirm} />)}
     </ul> : !pending && !error ? <Empty title="暂无登录设备" /> : null}
   </section>
 }

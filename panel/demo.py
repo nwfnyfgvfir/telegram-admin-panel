@@ -88,6 +88,22 @@ class DemoRuntime:
         self.pinned_chats: set[tuple[str, int, str]] = set()
         self.unread_chats: set[tuple[str, int]] = set()
         self.muted_chats: set[tuple[str, int]] = set()
+        self.chat_titles: dict[tuple[str, int], str] = {}
+        self.chat_descriptions: dict[tuple[str, int], str] = {}
+        self.chat_auto_delete: dict[tuple[str, int], int] = {}
+        self.chat_invites: dict[tuple[str, int], str] = {}
+        self.chat_member_statuses: dict[tuple[str, int], dict[int, dict]] = {}
+        self.chat_pending_requests: dict[tuple[str, int], list[int]] = {}
+        self.chat_topics: dict[tuple[str, int], dict[int, dict]] = {}
+        self.account_bios: dict[str, str] = {}
+        self.demo_contacts: dict[str, list[int]] = {}
+        self.demo_privacy: dict[str, dict[str, dict]] = defaultdict(dict)
+        self.demo_blocked: dict[str, list[int]] = {}
+        self.demo_websites: dict[str, list[dict]] = {}
+        self.demo_password: dict[str, dict] = {}
+        self.demo_sessions: dict[str, list[dict]] = {}
+        self.left_chats: set[tuple[str, int]] = set()
+        self.demo_story_albums: dict[tuple[str, int], list[dict]] = {}
         self.created_chats: dict[tuple[str, int], tuple[str, dict]] = {}
         self.chat_folders: dict[str, dict[int, dict]] = defaultdict(dict)
         self.stories: dict[tuple[str, int], dict[int, dict]] = defaultdict(dict)
@@ -222,12 +238,15 @@ class DemoRuntime:
                 category = {"@type": kind, "basic_group_id": chat_id}
             if chat_key in self.created_chats:
                 title, category = self.created_chats[chat_key]
+            if chat_key in self.chat_titles:
+                title = self.chat_titles[chat_key]
             listing = "chatListArchive" if chat_key in self.archived_chats else "chatListMain"
             mute_for = 2147483647 if chat_key in self.muted_chats else 0
             return {"@type": "chat", "id": chat_id, "title": title,
                     "unread_count": item[3] if item else 0, "type": category,
                     "last_message": history[0] if history else None, "permissions": {},
                     "last_read_outbox_message_id": history[0]["id"] if history else 0,
+                    "message_auto_delete_time": self.chat_auto_delete.get(chat_key, 0),
                     "notification_settings": {"mute_for": mute_for, "use_default_mute_for": False},
                     "positions": [{"list": {"@type": listing}, "is_pinned": (*chat_key, listing) in self.pinned_chats}],
                     "is_marked_as_unread": chat_key in self.unread_chats,
@@ -243,14 +262,45 @@ class DemoRuntime:
                                          "notification_settings": {"mute_for": mute_for, "use_default_mute_for": False}})
             return {"@type": "ok"}
         if method == "getSupergroup":
-            return {"id": body["supergroup_id"], "usernames": {"active_usernames": ["workspace_demo"]}, "member_count": 128}
+            sg_id = body["supergroup_id"]
+            is_left = (account_id, sg_id) in self.left_chats or sg_id == 208
+            if sg_id == 208 and (account_id, 208) not in self.left_chats and (account_id, 208) in self.chat_member_statuses:
+                is_left = False
+            return {"id": sg_id, "usernames": {"active_usernames": ["demo_channel" if sg_id == 208 else "workspace_demo"]},
+                    "member_count": 320 if sg_id == 208 else 128,
+                    "status": {"@type": "chatMemberStatusLeft" if is_left else "chatMemberStatusMember"}}
+        if method == "joinChat":
+            self.left_chats.discard(chat_key)
+            self.chat_member_statuses.setdefault(chat_key, {202: {"@type": "chatMemberStatusMember"}})
+            return {"@type": "ok"}
+        if method == "leaveChat":
+            self.left_chats.add(chat_key)
+            return {"@type": "ok"}
         if method == "getSupergroupFullInfo":
-            return {"description": "演示超级群组与协作公告", "member_count": 128,
-                    "invite_link": {"invite_link": "https://t.me/+demo_workspace"}}
+            sg_key = (account_id, body["supergroup_id"])
+            return {"description": self.chat_descriptions.get(sg_key, "演示超级群组与协作公告"), "member_count": 128,
+                    "invite_link": {"invite_link": self.chat_invites.get(sg_key, "https://t.me/+demo_workspace")}}
         if method == "getBasicGroup":
             return {"id": body["basic_group_id"], "member_count": 6}
         if method == "getBasicGroupFullInfo":
-            return {"description": "演示群组", "invite_link": {"invite_link": "https://t.me/+demo_group"}}
+            bg_key = (account_id, body["basic_group_id"])
+            return {"description": self.chat_descriptions.get(bg_key, "演示群组"),
+                    "invite_link": {"invite_link": self.chat_invites.get(bg_key, "https://t.me/+demo_group")}}
+        if method == "setChatTitle":
+            self.chat_titles[chat_key] = body["title"]
+            return {"@type": "ok"}
+        if method == "setChatDescription":
+            self.chat_descriptions[chat_key] = body["description"]
+            return {"@type": "ok"}
+        if method == "setChatMessageAutoDeleteTime":
+            self.chat_auto_delete[chat_key] = int(body.get("message_auto_delete_time") or 0)
+            return {"@type": "ok"}
+        if method == "createChatInviteLink":
+            self.counter += 1
+            link = f"https://t.me/+demo_{self.counter}"
+            self.chat_invites[chat_key] = link
+            return {"@type": "chatInviteLink", "invite_link": link, "name": body.get("name", ""),
+                    "creates_join_request": bool(body.get("creates_join_request"))}
         if method in {"addChatToList", "toggleChatIsPinned", "toggleChatIsMarkedAsUnread"}:
             if method == "addChatToList":
                 self.archived_chats.discard(chat_key)
@@ -268,10 +318,32 @@ class DemoRuntime:
             return {"@type": "ok"}
         if method == "getChatScheduledMessages":
             return {"messages": self.scheduled_messages[chat_key]}
-        if method in {"getForumTopic", "getForumTopics"}:
-            topics = [{"info": {"forum_topic_id": identifier, "name": name},
-                       "draft_message": self.store.demo_draft(account_id, chat_id, identifier)}
-                      for identifier, name in DEMO_TOPICS.items()] if chat_id == DEMO_FORUM else []
+        if method in {"getForumTopic", "getForumTopics", "createForumTopic", "editForumTopic", "toggleForumTopicIsClosed", "toggleForumTopicIsPinned", "deleteForumTopic"}:
+            topic_map = self.chat_topics.setdefault(
+                chat_key,
+                {ident: {"forum_topic_id": ident, "name": name, "is_closed": False, "is_pinned": False}
+                 for ident, name in DEMO_TOPICS.items()} if chat_id == DEMO_FORUM else {},
+            )
+            if method == "createForumTopic":
+                self.counter += 1
+                topic_map[self.counter] = {"forum_topic_id": self.counter, "name": body["name"], "is_closed": False, "is_pinned": False}
+                return {"@type": "forumTopicInfo", **topic_map[self.counter]}
+            if method == "editForumTopic" and body["forum_topic_id"] in topic_map:
+                topic_map[body["forum_topic_id"]]["name"] = body["name"]
+                return {"@type": "ok"}
+            if method == "toggleForumTopicIsClosed" and body["forum_topic_id"] in topic_map:
+                topic_map[body["forum_topic_id"]]["is_closed"] = bool(body.get("is_closed"))
+                return {"@type": "ok"}
+            if method == "toggleForumTopicIsPinned" and body["forum_topic_id"] in topic_map:
+                topic_map[body["forum_topic_id"]]["is_pinned"] = bool(body.get("is_pinned"))
+                return {"@type": "ok"}
+            if method == "deleteForumTopic":
+                topic_map.pop(body["forum_topic_id"], None)
+                return {"@type": "ok"}
+            q_topic = body.get("query", "").casefold()
+            topics = [{"info": info,
+                       "draft_message": self.store.demo_draft(account_id, chat_id, ident)}
+                      for ident, info in topic_map.items() if not q_topic or q_topic in info["name"].casefold()]
             if method == "getForumTopic":
                 for item in topics:
                     if item["info"]["forum_topic_id"] == body["forum_topic_id"]:
@@ -400,6 +472,9 @@ class DemoRuntime:
             return {"chat_id": 201, "message": target}
         if method == "searchPublicChat":
             username = body["username"].casefold()
+            if username == "demo_channel":
+                self.created_chats.setdefault((account_id, 208), ("公开频道预览", {"@type": "chatTypeSupergroup", "supergroup_id": 208, "is_channel": True}))
+                return await self.call(account_id, {"@type": "getChat", "chat_id": 208})
             target = next((ident for ident, (_, handle, _) in DEMO_USERS.items() if handle == username), 201)
             return await self.call(account_id, {"@type": "getChat", "chat_id": target})
         if method in {"createPrivateChat", "createNewSecretChat", "createNewBasicGroupChat", "createNewSupergroupChat"}:
@@ -572,38 +647,257 @@ class DemoRuntime:
             return {"@type": "ok"}
         if method == "getMe":
             return self.active[account_id]["user"]
+        if method == "setName":
+            self.active[account_id]["user"]["first_name"] = body.get("first_name", "")
+            self.active[account_id]["user"]["last_name"] = body.get("last_name", "")
+            return {"@type": "ok"}
+        if method == "setUsername":
+            uname = body.get("username", "").strip().lstrip("@")
+            self.active[account_id]["user"]["usernames"] = {"active_usernames": [uname]} if uname else {}
+            return {"@type": "ok"}
+        if method == "setBio":
+            self.account_bios[account_id] = body.get("bio", "")
+            return {"@type": "ok"}
         if method in {"getUser", "getUserFullInfo"}:
+            me = self.active[account_id]["user"]
+            if me and body["user_id"] == me["id"]:
+                return {**me, "bio": {"text": self.account_bios.get(account_id, "演示账号简介")},
+                        "type": {"@type": "userTypeRegular", "is_inline": False}}
             name, handle, bot = DEMO_USERS.get(body["user_id"], ("陈雨", "", False))
             return {"id": body["user_id"], "first_name": name, "bio": {"text": "设计与产品"},
                     "usernames": {"active_usernames": [handle] if handle else []},
                     "type": {"@type": "userTypeBot" if bot else "userTypeRegular", "is_inline": bot}}
-        if method == "getActiveSessions":
+        if method == "getUserPrivacySettingRules":
+            setting = (body.get("setting") or {}).get("@type", "")
+            return self.demo_privacy[account_id].get(setting, {
+                "@type": "userPrivacySettingRules",
+                "rules": [{"@type": "userPrivacySettingRuleAllowContacts"}, {"@type": "userPrivacySettingRuleRestrictAll"}],
+            })
+        if method == "setUserPrivacySettingRules":
+            setting = (body.get("setting") or {}).get("@type", "")
+            self.demo_privacy[account_id][setting] = body.get("rules") or {}
+            return {"@type": "ok"}
+        if method == "getPasswordState":
+            return self.demo_password.get(account_id, {
+                "has_password": False, "password_hint": "", "has_recovery_email_address": False, "email_address_pattern": "",
+            })
+        if method == "setPassword":
+            has_pwd = bool(body.get("new_password"))
+            self.demo_password[account_id] = {
+                "has_password": has_pwd,
+                "password_hint": body.get("new_hint", ""),
+                "has_recovery_email_address": bool(body.get("new_recovery_email_address")),
+                "email_address_pattern": body.get("new_recovery_email_address", ""),
+            }
+            return {"@type": "ok"}
+        if method == "getBlockedMessageSenders":
+            blocked = self.demo_blocked.setdefault(account_id, [206])
+            return {"total_count": len(blocked), "senders": [{"@type": "messageSenderUser", "user_id": uid} for uid in blocked]}
+        if method == "setMessageSenderBlockList":
+            uid = (body.get("sender_id") or {}).get("user_id")
+            blocked = self.demo_blocked.setdefault(account_id, [206])
+            if body.get("block_list"):
+                if isinstance(uid, int) and uid not in blocked:
+                    blocked.append(uid)
+            elif uid in blocked:
+                blocked.remove(uid)
+            return {"@type": "ok"}
+        if method == "getConnectedWebsites":
+            sites = self.demo_websites.setdefault(account_id, [{
+                "id": "9001", "domain_name": "docs.example.com", "browser": "Chrome", "platform": "Windows",
+                "ip_address": "198.51.100.24", "location": "演示地区", "last_active_date": int(time.time()) - 3600,
+            }])
+            return {"websites": sites}
+        if method == "disconnectWebsite":
+            sites = self.demo_websites.setdefault(account_id, [])
+            target = str(body.get("website_id", ""))
+            self.demo_websites[account_id] = [s for s in sites if str(s.get("id")) != target]
+            return {"@type": "ok"}
+        if method in {"getActiveSessions", "confirmSession", "terminateSession", "terminateAllOtherSessions"}:
             device = self.active[account_id].get("device") or self.store.account_device(account_id) or {}
-            return {"sessions": [{
-                "id": "1", "is_current": True,
-                "device_model": device.get("device_model", "演示会话"),
-                "system_version": device.get("system_version", ""),
-                "application_version": device.get("application_version", ""),
-                "application_name": "会话工作台",
-                "platform": device.get("system_version", "Demo"),
-            }]}
-        if method in {"getContacts", "searchContacts"}:
+            sessions = self.demo_sessions.setdefault(account_id, [
+                {
+                    "id": "1", "is_current": True, "is_unconfirmed": False,
+                    "device_model": device.get("device_model", "演示会话"),
+                    "system_version": device.get("system_version", ""),
+                    "application_version": device.get("application_version", ""),
+                    "application_name": "会话工作台",
+                    "platform": device.get("system_version", "Demo"),
+                },
+                {
+                    "id": "2", "is_current": False, "is_unconfirmed": True,
+                    "device_model": "Windows Desktop", "system_version": "Windows 11",
+                    "application_version": "5.10.3", "application_name": "Telegram Desktop",
+                    "platform": "Windows", "ip_address": "198.51.100.88", "location": "演示地区",
+                    "log_in_date": int(time.time()) - 1800, "last_active_date": int(time.time()) - 120,
+                },
+            ])
+            if method == "confirmSession":
+                sid = str(body.get("session_id", ""))
+                for s in sessions:
+                    if str(s["id"]) == sid:
+                        s["is_unconfirmed"] = False
+                return {"@type": "ok"}
+            if method == "terminateSession":
+                sid = str(body.get("session_id", ""))
+                self.demo_sessions[account_id] = [s for s in sessions if str(s["id"]) != sid]
+                return {"@type": "ok"}
+            if method == "terminateAllOtherSessions":
+                self.demo_sessions[account_id] = [s for s in sessions if s.get("is_current")]
+                return {"@type": "ok"}
+            return {"sessions": sessions}
+        if method == "getRecoveryEmailAddress":
+            pwd = self.demo_password.get(account_id, {})
+            return {"recovery_email_address": pwd.get("email_address_pattern") or "demo@example.com"}
+        if method == "setRecoveryEmailAddress":
+            pwd = self.demo_password.setdefault(account_id, {"has_password": True, "password_hint": ""})
+            pwd["has_recovery_email_address"] = True
+            pwd["email_address_pattern"] = body.get("new_recovery_email_address", "")
+            return {"@type": "ok"}
+        if method in {"checkRecoveryEmailAddressCode", "resendRecoveryEmailAddressCode", "requestPasswordRecovery", "checkPasswordRecoveryCode"}:
+            return {"@type": "ok"}
+        if method == "recoverPassword":
+            self.demo_password[account_id] = {
+                "has_password": True, "password_hint": body.get("new_hint", ""),
+                "has_recovery_email_address": True, "email_address_pattern": "demo@example.com",
+            }
+            return {"@type": "ok"}
+        if method in {"getContacts", "searchContacts", "addContact", "removeContacts"}:
+            contacts = self.demo_contacts.setdefault(account_id, [202, 205])
+            if method == "addContact":
+                uid = body.get("user_id")
+                if isinstance(uid, int) and uid not in contacts:
+                    contacts.append(uid)
+                return {"@type": "ok"}
+            if method == "removeContacts":
+                remove_ids = set(body.get("user_ids") or [])
+                self.demo_contacts[account_id] = [uid for uid in contacts if uid not in remove_ids]
+                return {"@type": "ok"}
             query = body.get("query", "").casefold()
-            return {"user_ids": [ident for ident in (202, 205)
-                                 if any(query in field.casefold() for field in DEMO_USERS[ident][:2])]}
-        if method == "searchChatMembers":
+            return {"user_ids": [ident for ident in contacts
+                                 if not query or any(query in field.casefold() for field in DEMO_USERS.get(ident, ("", "", False))[:2])]}
+        if method in {"searchChatMembers", "getChatAdministrators", "setChatMemberStatus", "addChatMember"}:
+            statuses = self.chat_member_statuses.setdefault(chat_key, {
+                202: {"@type": "chatMemberStatusAdministrator", "custom_title": "管理员",
+                      "rights": {"can_change_info": True, "can_delete_messages": True, "can_invite_users": True, "can_pin_messages": True}},
+                205: {"@type": "chatMemberStatusMember"},
+            })
+            if method == "setChatMemberStatus":
+                uid = (body.get("member_id") or {}).get("user_id")
+                status = body.get("status") or {"@type": "chatMemberStatusMember"}
+                if status.get("@type") == "chatMemberStatusBanned":
+                    statuses.pop(uid, None)
+                elif isinstance(uid, int):
+                    statuses[uid] = status
+                return {"@type": "ok"}
+            if method == "addChatMember":
+                uid = body.get("user_id")
+                if isinstance(uid, int) and uid not in statuses:
+                    statuses[uid] = {"@type": "chatMemberStatusMember"}
+                return {"@type": "ok"}
+            if method == "getChatAdministrators":
+                return {"administrators": [
+                    {"user_id": uid, "is_owner": st.get("@type") == "chatMemberStatusCreator",
+                     "custom_title": st.get("custom_title", "")}
+                    for uid, st in statuses.items()
+                    if st.get("@type") in {"chatMemberStatusCreator", "chatMemberStatusAdministrator"}
+                ]}
             query = body.get("query", "").casefold()
-            return {"members": [{"member_id": {"@type": "messageSenderUser", "user_id": ident}}
-                                for ident in (202, 205) if any(query in field.casefold() for field in DEMO_USERS[ident][:2])]}
-        if method == "getChatAdministrators":
-            return {"administrators": [{"user_id": 202}]}
-        if method == "getChatJoinRequests":
+            only_admins = (body.get("filter") or {}).get("@type") == "chatMembersFilterAdministrators"
+            return {"members": [
+                {"member_id": {"@type": "messageSenderUser", "user_id": uid}, "status": st}
+                for uid, st in statuses.items()
+                if (not only_admins or st.get("@type") in {"chatMemberStatusCreator", "chatMemberStatusAdministrator"})
+                and (not query or any(query in field.casefold() for field in DEMO_USERS.get(uid, ("", "", False))[:2]))
+            ]}
+        if method in {"getChatJoinRequests", "processChatJoinRequest"}:
+            pending = self.chat_pending_requests.setdefault(chat_key, [205])
+            if method == "processChatJoinRequest":
+                uid = body.get("user_id")
+                if uid in pending:
+                    pending.remove(uid)
+                if body.get("approve") and isinstance(uid, int):
+                    statuses = self.chat_member_statuses.setdefault(chat_key, {
+                        202: {"@type": "chatMemberStatusAdministrator", "custom_title": "管理员",
+                              "rights": {"can_change_info": True, "can_delete_messages": True, "can_invite_users": True, "can_pin_messages": True}},
+                    })
+                    statuses.setdefault(uid, {"@type": "chatMemberStatusMember"})
+                return {"@type": "ok"}
             query = body.get("query", "").casefold()
-            return {"requests": [{"user_id": 205}]} if any(query in field.casefold() for field in DEMO_USERS[205][:2]) else {"requests": []}
+            return {"requests": [
+                {"user_id": uid, "bio": "申请加入讨论", "date": int(time.time()) - 300}
+                for uid in pending
+                if not query or any(query in field.casefold() for field in DEMO_USERS.get(uid, ("", "", False))[:2])
+            ]}
         if method == "getPremiumState":
-            return {"state": "演示数据", "features": []}
+            return {"state": "当前账号为标准版（可升级 Telegram Premium）", "features": []}
+        if method == "getPremiumFeatures":
+            return {"features": [
+                {"@type": "premiumFeatureIncreasedLimits"},
+                {"@type": "premiumFeatureIncreasedUploadFileSize"},
+                {"@type": "premiumFeatureImprovedDownloadSpeed"},
+                {"@type": "premiumFeatureVoiceRecognition"},
+                {"@type": "premiumFeatureDisabledAds"},
+                {"@type": "premiumFeatureCustomEmoji"},
+            ]}
+        if method == "getAvailableGifts":
+            return {"gifts": [
+                {"id": "101", "star_count": 50, "remaining_count": 999, "total_count": 1000, "sticker": {"emoji": "🎁"}},
+                {"id": "102", "star_count": 150, "remaining_count": 200, "total_count": 500, "sticker": {"emoji": "🌹"}},
+                {"id": "103", "star_count": 500, "remaining_count": 40, "total_count": 100, "sticker": {"emoji": "💎"}},
+            ]}
         if method == "getStarTransactions":
-            return {"transactions": [], "next_offset": ""}
+            return {"star_amount": {"star_count": 120}, "transactions": [
+                {"id": "tx-1", "star_amount": {"star_count": 150}, "date": int(time.time()) - 7200, "type": {"@type": "starTransactionTypeAppStoreDeposit"}},
+                {"id": "tx-2", "star_amount": {"star_count": -30}, "date": int(time.time()) - 1800, "type": {"@type": "starTransactionTypeGiftPurchase"}},
+            ], "next_offset": ""}
+        if method == "getChatStatistics":
+            return {
+                "@type": "chatStatisticsChannel",
+                "period": {"start_date": int(time.time()) - 604800, "end_date": int(time.time())},
+                "member_count": {"value": 1280, "previous_value": 1210, "growth_rate_percentage": 5.8},
+                "mean_message_view_count": {"value": 640, "previous_value": 590, "growth_rate_percentage": 8.5},
+                "mean_message_share_count": {"value": 42, "previous_value": 36, "growth_rate_percentage": 16.7},
+                "mean_message_reaction_count": {"value": 85, "previous_value": 74, "growth_rate_percentage": 14.9},
+                "enabled_notifications_percentage": 68.4,
+            }
+        if method == "getMessageStatistics":
+            return {"@type": "messageStatistics", "message_interaction_graph": {"@type": "statisticsGraphData"}, "view_count": 512, "forward_count": 19, "reaction_count": 37}
+        if method == "getStoryStatistics":
+            return {"@type": "storyStatistics", "view_count": 214, "share_count": 11, "reaction_count": 28}
+        if method == "getStoryInteractions":
+            return {"total_count": 2, "interactions": [
+                {"actor_id": {"@type": "messageSenderUser", "user_id": 202}, "interaction_date": int(time.time()) - 600,
+                 "type": {"@type": "storyInteractionTypeView", "chosen_reaction_type": {"@type": "reactionTypeEmoji", "emoji": "❤"}}},
+                {"actor_id": {"@type": "messageSenderUser", "user_id": 205}, "interaction_date": int(time.time()) - 240,
+                 "type": {"@type": "storyInteractionTypeView"}},
+            ], "next_offset": ""}
+        if method in {"getChatStoryAlbums", "createStoryAlbum", "reorderStoryAlbums", "reorderStoryAlbumStories", "getStoryAlbumStories"}:
+            album_key = (account_id, body.get("chat_id") or body.get("story_poster_chat_id") or chat_id)
+            albums = self.demo_story_albums.setdefault(album_key, [])
+            if method == "createStoryAlbum":
+                self.counter += 1
+                item = {"id": self.counter, "name": body["name"], "story_ids": list(body.get("story_ids") or [])}
+                albums.append(item)
+                return item
+            if method == "reorderStoryAlbums":
+                order = list(body.get("story_album_ids") or [])
+                by_id = {a["id"]: a for a in albums}
+                self.demo_story_albums[album_key] = [by_id[i] for i in order if i in by_id] + [a for a in albums if a["id"] not in order]
+                return {"@type": "ok"}
+            if method == "reorderStoryAlbumStories":
+                aid = body.get("story_album_id")
+                for a in albums:
+                    if a["id"] == aid:
+                        a["story_ids"] = list(body.get("story_ids") or [])
+                return {"@type": "ok"}
+            if method == "getStoryAlbumStories":
+                aid = body.get("story_album_id")
+                found = next((a for a in albums if a["id"] == aid), None)
+                story_map = self.stories[(account_id, album_key[1])]
+                items = [story_map[sid] for sid in (found.get("story_ids", []) if found else []) if sid in story_map]
+                return {"stories": items, "total_count": len(items)}
+            return {"albums": albums}
         if method in {"getStarPaymentOptions", "getStarGiftPaymentOptions", "getPremiumGiftPaymentOptions"}:
             if method == "getPremiumGiftPaymentOptions":
                 return {"options": [{"currency": "USD", "amount": 1299, "month_count": 3}]}

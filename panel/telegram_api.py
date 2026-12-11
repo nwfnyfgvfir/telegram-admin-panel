@@ -211,9 +211,14 @@ async def chats(
 
 @router.get("/accounts/{account_id}/chat-folders")
 async def chat_folders(request: Request, account: AccountId):
-    pool = request.app.state.panel.pool
+    panel = request.app.state.panel
+    pool = panel.pool
     await pool.require(account)
-    return {"items": safe_json((pool.active[account]["state"] or {}).get("folders", []))}
+    live = (await panel.runtime.states()).get(account) or {}
+    folders = live.get("folders") if "folders" in live else (pool.active[account]["state"] or {}).get("folders", [])
+    if pool.active.get(account) and isinstance(pool.active[account].get("state"), dict):
+        pool.active[account]["state"]["folders"] = folders
+    return {"items": safe_json(folders)}
 
 
 @router.get("/accounts/{account_id}/chats/{chat_id}")
@@ -229,6 +234,188 @@ async def saved_messages_chat(request: Request, account: AccountId):
     if not user_id:
         raise HTTPException(502, "无法获取当前账号信息")
     return safe_json(await pool.call(account, td("createPrivateChat", user_id=user_id, force=False)))
+
+
+PRIVACY_SETTINGS_ORDER = (
+    "userPrivacySettingShowPhoneNumber",
+    "userPrivacySettingShowStatus",
+    "userPrivacySettingShowProfilePhoto",
+    "userPrivacySettingShowLinkInForwardedMessages",
+    "userPrivacySettingAllowChatInvites",
+    "userPrivacySettingAllowCalls",
+    "userPrivacySettingAllowFindingByPhoneNumber",
+    "userPrivacySettingShowBio",
+    "userPrivacySettingShowBirthdate",
+)
+
+
+def _parse_privacy_rules(rules_obj: dict | None) -> dict:
+    rules = (rules_obj or {}).get("rules") or []
+    level = "联系人"
+    allowed_users: list[int] = []
+    restricted_users: list[int] = []
+    allowed_groups: list[int] = []
+    restricted_groups: list[int] = []
+    level_set = False
+    for rule in rules:
+        kind = rule.get("@type")
+        if kind == "userPrivacySettingRuleAllowUsers":
+            allowed_users.extend(int(v) for v in rule.get("user_ids", []) if isinstance(v, int))
+        elif kind == "userPrivacySettingRuleRestrictUsers":
+            restricted_users.extend(int(v) for v in rule.get("user_ids", []) if isinstance(v, int))
+        elif kind == "userPrivacySettingRuleAllowChatMembers":
+            allowed_groups.extend(int(v) for v in rule.get("chat_ids", []) if isinstance(v, int))
+        elif kind == "userPrivacySettingRuleRestrictChatMembers":
+            restricted_groups.extend(int(v) for v in rule.get("chat_ids", []) if isinstance(v, int))
+        elif not level_set:
+            if kind == "userPrivacySettingRuleAllowAll":
+                level = "所有人"
+                level_set = True
+            elif kind == "userPrivacySettingRuleAllowContacts":
+                level = "联系人"
+                level_set = True
+            elif kind == "userPrivacySettingRuleRestrictAll":
+                level = "无人"
+                level_set = True
+    return {
+        "level": level,
+        "allowed_users": list(dict.fromkeys(allowed_users)),
+        "restricted_users": list(dict.fromkeys(restricted_users)),
+        "allowed_groups": list(dict.fromkeys(allowed_groups)),
+        "restricted_groups": list(dict.fromkeys(restricted_groups)),
+    }
+
+
+@router.get("/accounts/{account_id}/profile")
+async def account_profile(request: Request, account: AccountId):
+    pool = request.app.state.panel.pool
+    me = await pool.call(account, td("getMe"))
+    uid = me.get("id")
+    full = None
+    if uid:
+        try:
+            full = await pool.call(account, td("getUserFullInfo", user_id=uid))
+        except HTTPException:
+            full = None
+    usernames = (me.get("usernames") or {}).get("active_usernames") or []
+    photo = (me.get("profile_photo") or {}).get("small") or {}
+    return safe_json({
+        "id": uid,
+        "first_name": me.get("first_name", ""),
+        "last_name": me.get("last_name", ""),
+        "username": usernames[0] if usernames else "",
+        "bio": ((full or {}).get("bio") or {}).get("text", ""),
+        "phone_number": me.get("phone_number", ""),
+        "photo_file_id": photo.get("id"),
+    })
+
+
+@router.get("/accounts/{account_id}/contacts")
+async def account_contacts(request: Request, account: AccountId, query: str = Query("", max_length=200)):
+    pool = request.app.state.panel.pool
+    q = query.strip().lstrip("@")
+    if q:
+        res = await pool.call(account, td("searchContacts", query=q, limit=100))
+    else:
+        res = await pool.call(account, td("getContacts"))
+    uids = [uid for uid in res.get("user_ids", []) if isinstance(uid, int)][:100]
+    users = await asyncio.gather(*(pool.call(account, td("getUser", user_id=uid)) for uid in uids),
+                                 return_exceptions=True)
+    items: list[dict] = []
+    for uid, user in zip(uids, users):
+        if not isinstance(user, dict):
+            continue
+        name = " ".join(part for part in (user.get("first_name"), user.get("last_name")) if part) or f"用户 {uid}"
+        usernames = (user.get("usernames") or {}).get("active_usernames") or []
+        photo = (user.get("profile_photo") or {}).get("small") or {}
+        is_bot = (user.get("type") or {}).get("@type") == "userTypeBot"
+        items.append({
+            "user_id": uid,
+            "name": name,
+            "first_name": user.get("first_name", ""),
+            "last_name": user.get("last_name", ""),
+            "username": usernames[0] if usernames else None,
+            "phone_number": user.get("phone_number", ""),
+            "photo_file_id": photo.get("id"),
+            "status_text": "机器人" if is_bot else _user_status_label(user.get("status")),
+            "is_bot": is_bot,
+        })
+    return {"items": safe_json(items)}
+
+
+@router.get("/accounts/{account_id}/privacy-summary")
+async def privacy_summary(request: Request, account: AccountId):
+    pool = request.app.state.panel.pool
+    rule_results, pwd_result = await asyncio.gather(
+        asyncio.gather(
+            *(pool.call(account, td("getUserPrivacySettingRules", setting=td(setting))) for setting in PRIVACY_SETTINGS_ORDER),
+            return_exceptions=True,
+        ),
+        pool.call(account, td("getPasswordState")),
+        return_exceptions=True,
+    )
+    rules: list[dict] = []
+    if isinstance(rule_results, list):
+        for setting, res in zip(PRIVACY_SETTINGS_ORDER, rule_results):
+            parsed = _parse_privacy_rules(res if isinstance(res, dict) else None)
+            rules.append({"setting": setting, **parsed})
+    pwd = pwd_result if isinstance(pwd_result, dict) else {}
+    return safe_json({
+        "rules": rules,
+        "password": {
+            "has_password": bool(pwd.get("has_password")),
+            "password_hint": pwd.get("password_hint", ""),
+            "has_recovery_email": bool(pwd.get("has_recovery_email_address")),
+            "email_pattern": pwd.get("email_address_pattern", ""),
+        },
+    })
+
+
+@router.get("/accounts/{account_id}/blocked-users")
+async def blocked_users(request: Request, account: AccountId):
+    pool = request.app.state.panel.pool
+    res = await pool.call(account, td("getBlockedMessageSenders", block_list=td("blockListMain"), offset=0, limit=100))
+    uids = []
+    for row in res.get("senders", []):
+        uid = row.get("user_id") or (row.get("sender_id") or {}).get("user_id")
+        if isinstance(uid, int):
+            uids.append(uid)
+    users = await asyncio.gather(*(pool.call(account, td("getUser", user_id=uid)) for uid in uids),
+                                 return_exceptions=True)
+    items: list[dict] = []
+    for uid, user in zip(uids, users):
+        if isinstance(user, dict):
+            name = " ".join(part for part in (user.get("first_name"), user.get("last_name")) if part) or f"用户 {uid}"
+            usernames = (user.get("usernames") or {}).get("active_usernames") or []
+            photo = (user.get("profile_photo") or {}).get("small") or {}
+            items.append({
+                "user_id": uid,
+                "name": name,
+                "username": usernames[0] if usernames else None,
+                "photo_file_id": photo.get("id"),
+            })
+        else:
+            items.append({"user_id": uid, "name": f"用户 {uid}", "username": None, "photo_file_id": None})
+    return {"items": safe_json(items)}
+
+
+@router.get("/accounts/{account_id}/connected-websites")
+async def connected_websites_list(request: Request, account: AccountId):
+    pool = request.app.state.panel.pool
+    res = await pool.call(account, td("getConnectedWebsites"))
+    items = [
+        {
+            "id": str(site.get("id", "")),
+            "domain_name": site.get("domain_name") or "未知网站",
+            "browser": site.get("browser", ""),
+            "platform": site.get("platform", ""),
+            "ip_address": site.get("ip_address", ""),
+            "location": site.get("location", ""),
+            "last_active_date": site.get("last_active_date", 0),
+        }
+        for site in res.get("websites", [])
+    ]
+    return {"items": safe_json(items)}
 
 
 def _user_status_label(status: dict | None) -> str:
@@ -273,6 +460,8 @@ async def get_chat_info(request: Request, account: AccountId, chat_id: int):
         "is_bot": False,
         "is_verified": False,
         "user_id": None,
+        "is_member": True,
+        "message_auto_delete_time": int(chat.get("message_auto_delete_time") or 0),
     }
     if kind in {"chatTypePrivate", "chatTypeSecret", "chatTypeSecretChat"} and chat_type.get("user_id"):
         user_id = chat_type["user_id"]
@@ -304,6 +493,9 @@ async def get_chat_info(request: Request, account: AccountId, chat_id: int):
             info["username"] = usernames[0] if usernames else None
             info["member_count"] = sg.get("member_count")
             info["is_verified"] = bool((sg.get("verification_status") or {}).get("is_verified") or sg.get("is_verified"))
+            sg_status = (sg.get("status") or {}).get("@type", "")
+            if sg_status in {"chatMemberStatusLeft", "chatMemberStatusBanned"}:
+                info["is_member"] = False
         if isinstance(full, dict):
             info["description"] = full.get("description", "")
             if full.get("member_count") is not None:
@@ -318,6 +510,9 @@ async def get_chat_info(request: Request, account: AccountId, chat_id: int):
         )
         if isinstance(bg, dict):
             info["member_count"] = bg.get("member_count")
+            bg_status = (bg.get("status") or {}).get("@type", "")
+            if bg_status in {"chatMemberStatusLeft", "chatMemberStatusBanned"}:
+                info["is_member"] = False
         if isinstance(full, dict):
             info["description"] = full.get("description", "")
             info["invite_link"] = (full.get("invite_link") or {}).get("invite_link")
@@ -380,6 +575,186 @@ async def shared_media(
     return {"items": safe_json(items), "next": items[-1]["id"] if len(items) >= limit else None}
 
 
+def _member_role_info(status: dict | None, admin_entry: dict | None = None) -> tuple[str, str, dict | None]:
+    kind = (status or {}).get("@type", "")
+    if kind == "chatMemberStatusCreator":
+        return "creator", (status or {}).get("custom_title", ""), None
+    if kind == "chatMemberStatusAdministrator":
+        rights = dict((status or {}).get("rights") or {})
+        rights.pop("@type", None)
+        return "administrator", (status or {}).get("custom_title", ""), rights
+    if kind == "chatMemberStatusRestricted":
+        return "restricted", "", None
+    if kind == "chatMemberStatusBanned":
+        return "banned", "", None
+    if admin_entry:
+        role = "creator" if admin_entry.get("is_owner") else "administrator"
+        return role, admin_entry.get("custom_title", ""), None
+    return "member", "", None
+
+
+@router.get("/accounts/{account_id}/chats/{chat_id}/members")
+async def chat_members(
+    request: Request, account: AccountId, chat_id: int,
+    query: str = Query("", max_length=200),
+    filter: Literal["all", "admins"] = "all",
+    limit: int = Query(50, ge=1, le=100),
+):
+    pool = request.app.state.panel.pool
+    query_clean = query.strip().lstrip("@")
+    admin_map: dict[int, dict] = {}
+    try:
+        admins_res = await pool.call(account, td("getChatAdministrators", chat_id=chat_id))
+        for row in admins_res.get("administrators", []):
+            uid = row.get("user_id")
+            if isinstance(uid, int):
+                admin_map[uid] = row
+    except HTTPException:
+        pass
+
+    raw_members: list[dict] = []
+    if filter == "admins":
+        try:
+            res = await pool.call(account, td(
+                "searchChatMembers", chat_id=chat_id, query=query_clean, limit=limit,
+                filter=td("chatMembersFilterAdministrators"),
+            ))
+            raw_members = res.get("members", [])
+        except HTTPException:
+            raw_members = []
+        if not raw_members and admin_map:
+            raw_members = [{"member_id": {"@type": "messageSenderUser", "user_id": uid}} for uid in admin_map]
+    else:
+        try:
+            res = await pool.call(account, td(
+                "searchChatMembers", chat_id=chat_id, query=query_clean, limit=limit,
+                filter=td("chatMembersFilterMembers"),
+            ))
+            raw_members = res.get("members", [])
+        except HTTPException:
+            raw_members = []
+        if not raw_members and admin_map and not query_clean:
+            raw_members = [{"member_id": {"@type": "messageSenderUser", "user_id": uid}} for uid in admin_map]
+
+    entries: list[tuple[int, dict | None]] = []
+    seen_ids: set[int] = set()
+    for row in raw_members:
+        uid = row.get("user_id") or (row.get("member_id") or {}).get("user_id")
+        if isinstance(uid, int) and uid not in seen_ids:
+            seen_ids.add(uid)
+            entries.append((uid, row.get("status")))
+    if filter == "all" and not query_clean:
+        for uid in admin_map:
+            if uid not in seen_ids:
+                seen_ids.add(uid)
+                entries.append((uid, None))
+
+    users = await asyncio.gather(*(pool.call(account, td("getUser", user_id=uid)) for uid, _ in entries[:limit]),
+                                 return_exceptions=True)
+    role_rank = {"creator": 0, "administrator": 1, "member": 2, "restricted": 3, "banned": 4}
+    items: list[dict] = []
+    for (uid, status), user in zip(entries[:limit], users):
+        role, custom_title, rights = _member_role_info(status, admin_map.get(uid))
+        if isinstance(user, dict):
+            name = " ".join(part for part in (user.get("first_name"), user.get("last_name")) if part) or "Telegram 用户"
+            usernames = (user.get("usernames") or {}).get("active_usernames") or []
+            username = usernames[0] if usernames else None
+            photo = (user.get("profile_photo") or {}).get("small") or {}
+            is_bot = (user.get("type") or {}).get("@type") == "userTypeBot"
+            status_text = "机器人" if is_bot else _user_status_label(user.get("status"))
+        else:
+            name, username, photo, is_bot, status_text = f"用户 {uid}", None, {}, False, ""
+        if query_clean and filter == "admins":
+            q = query_clean.casefold()
+            if q not in name.casefold() and (not username or q not in username.casefold()):
+                continue
+        items.append({
+            "user_id": uid,
+            "name": name,
+            "username": username,
+            "photo_file_id": photo.get("id"),
+            "is_bot": is_bot,
+            "status_text": status_text,
+            "role": role,
+            "custom_title": custom_title,
+            "rights": rights,
+        })
+    items.sort(key=lambda item: (role_rank.get(item["role"], 9), item["name"].casefold()))
+    return {"items": safe_json(items)}
+
+
+@router.get("/accounts/{account_id}/chats/{chat_id}/join-requests")
+async def chat_join_requests(
+    request: Request, account: AccountId, chat_id: int,
+    query: str = Query("", max_length=200),
+    invite_link: str = Query("", max_length=1024),
+):
+    pool = request.app.state.panel.pool
+    res = await pool.call(account, td(
+        "getChatJoinRequests", chat_id=chat_id, invite_link=invite_link.strip(), query=query.strip(), limit=50,
+    ))
+    rows = res.get("requests", [])
+    uids = [row.get("user_id") for row in rows if isinstance(row.get("user_id"), int)]
+    users = await asyncio.gather(*(pool.call(account, td("getUser", user_id=uid)) for uid in uids),
+                                 return_exceptions=True)
+    user_map = {uid: user for uid, user in zip(uids, users) if isinstance(user, dict)}
+    items: list[dict] = []
+    for row in rows:
+        uid = row.get("user_id")
+        if not isinstance(uid, int):
+            continue
+        user = user_map.get(uid) or {}
+        name = " ".join(part for part in (user.get("first_name"), user.get("last_name")) if part) or f"用户 {uid}"
+        usernames = (user.get("usernames") or {}).get("active_usernames") or []
+        photo = (user.get("profile_photo") or {}).get("small") or {}
+        items.append({
+            "user_id": uid,
+            "name": name,
+            "username": usernames[0] if usernames else None,
+            "photo_file_id": photo.get("id"),
+            "bio": row.get("bio", ""),
+            "date": row.get("date", 0),
+        })
+    return {"items": safe_json(items)}
+
+
+@router.get("/accounts/{account_id}/inline-query")
+async def inline_query_lookup(
+    request: Request, account: AccountId,
+    bot: str = Query(min_length=2, max_length=64),
+    chat_id: int = Query(...),
+    query: str = Query("", max_length=256),
+    offset: str = Query("", max_length=256),
+):
+    pool = request.app.state.panel.pool
+    username = bot.strip().lstrip("@")
+    try:
+        bot_chat = await pool.call(account, td("searchPublicChat", username=username))
+    except HTTPException:
+        return {"available": False, "results": [], "next_offset": ""}
+    chat_type = (bot_chat or {}).get("type") or {}
+    bot_user_id = chat_type.get("user_id") if chat_type.get("@type") == "chatTypePrivate" else None
+    if not isinstance(bot_user_id, int):
+        return {"available": False, "results": [], "next_offset": ""}
+    try:
+        user = await pool.call(account, td("getUser", user_id=bot_user_id))
+    except HTTPException:
+        return {"available": False, "results": [], "next_offset": ""}
+    user_type = (user or {}).get("type") or {}
+    if user_type.get("@type") != "userTypeBot" or not user_type.get("is_inline"):
+        return {"available": False, "results": [], "next_offset": ""}
+    res = await pool.call(account, td(
+        "getInlineQueryResults", bot_user_id=bot_user_id, chat_id=chat_id, query=query, offset=offset,
+    ))
+    return safe_json({
+        "available": True,
+        "bot_user_id": bot_user_id,
+        "inline_query_id": str(res.get("inline_query_id", "")),
+        "results": res.get("results", []),
+        "next_offset": res.get("next_offset", ""),
+    })
+
+
 @router.get("/accounts/{account_id}/search")
 async def global_search(request: Request, account: AccountId, query: str = Query(min_length=1, max_length=200),
                         offset: str = Query("", max_length=2000)):
@@ -435,17 +810,67 @@ async def history(
     around: int | None = Query(None, gt=0, lt=2**53),
 ):
     pool = request.app.state.panel.pool
-    start = around or before
-    offset = -20 if around else 0
-    if query or forum_topic:
-        body = td("searchChatMessages", chat_id=chat_id, topic_id=topic(forum_topic), query=query,
-                  from_message_id=start, offset=offset, limit=51)
+    items: list[dict] = []
+    exhausted = False
+    if around:
+        if query or forum_topic:
+            body = td("searchChatMessages", chat_id=chat_id, topic_id=topic(forum_topic), query=query,
+                      from_message_id=around, offset=-20, limit=51)
+        else:
+            body = td("getChatHistory", chat_id=chat_id, from_message_id=around, offset=-20, limit=51, only_local=False)
+        res = await pool.call(account, body)
+        items = [item for item in res.get("messages", []) if item["id"] != before]
+        if items and len(items) < 15 and not query and not forum_topic:
+            seen = {m["id"] for m in items}
+            more = await pool.call(account, td(
+                "getChatHistory", chat_id=chat_id, from_message_id=items[-1]["id"], offset=0, limit=40, only_local=False,
+            ))
+            items.extend(m for m in more.get("messages", []) if m["id"] not in seen)
+    elif query:
+        res = await pool.call(account, td(
+            "searchChatMessages", chat_id=chat_id, topic_id=topic(forum_topic), query=query,
+            from_message_id=before, offset=0, limit=51,
+        ))
+        items = [item for item in res.get("messages", []) if item["id"] != before]
+        if not items:
+            exhausted = True
     else:
-        body = td("getChatHistory", chat_id=chat_id, from_message_id=start, offset=offset, limit=51, only_local=False)
-    history = await pool.call(account, body)
-    items = [item for item in history.get("messages", []) if item["id"] != before]
+        cursor = before
+        seen = {before} if before else set()
+        cold_retried = False
+        for _ in range(6):
+            if forum_topic:
+                body = td("searchChatMessages", chat_id=chat_id, topic_id=topic(forum_topic), query="",
+                          from_message_id=cursor, offset=0, limit=50)
+            else:
+                body = td("getChatHistory", chat_id=chat_id, from_message_id=cursor, offset=0, limit=50, only_local=False)
+            res = await pool.call(account, body)
+            raw = res.get("messages", [])
+            new_items = [item for item in raw if item["id"] not in seen]
+            if not new_items:
+                if cursor == 0 and not items and not forum_topic and not cold_retried:
+                    cold_retried = True
+                    chat_obj = await pool.call(account, td("getChat", chat_id=chat_id))
+                    last_msg = chat_obj.get("last_message") if isinstance(chat_obj, dict) else None
+                    last_id = last_msg.get("id") if isinstance(last_msg, dict) else None
+                    if last_id:
+                        retry_res = await pool.call(account, td(
+                            "getChatHistory", chat_id=chat_id, from_message_id=last_id, offset=-1, limit=50, only_local=False,
+                        ))
+                        new_items = [item for item in retry_res.get("messages", []) if item["id"] not in seen]
+                        if not new_items and last_id not in seen:
+                            new_items = [last_msg]
+                if not new_items:
+                    exhausted = True
+                    break
+            items.extend(new_items)
+            seen.update(item["id"] for item in new_items)
+            cursor = new_items[-1]["id"]
+            if len(items) >= 35:
+                break
     senders = await _resolve_senders(pool, account, items)
-    return {"items": safe_json(items), "next": items[-1]["id"] if items else None, "senders": safe_json(senders)}
+    next_id = None if exhausted or not items else items[-1]["id"]
+    return {"items": safe_json(items), "next": next_id, "senders": safe_json(senders)}
 
 
 @router.get("/accounts/{account_id}/chats/{chat_id}/messages/{message_id}")

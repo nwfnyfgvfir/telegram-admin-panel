@@ -170,6 +170,27 @@ export type ChatInfo = {
   is_bot: boolean
   is_verified: boolean
   user_id: number | null
+  is_member?: boolean
+  message_auto_delete_time?: number
+}
+export type ChatMember = {
+  user_id: number
+  name: string
+  username: string | null
+  photo_file_id: number | null
+  is_bot: boolean
+  status_text: string
+  role: 'creator' | 'administrator' | 'member' | 'restricted' | 'banned'
+  custom_title: string
+  rights: Record<string, boolean> | null
+}
+export type JoinRequestItem = {
+  user_id: number
+  name: string
+  username: string | null
+  photo_file_id: number | null
+  bio: string
+  date: number
 }
 export type SponsoredMessage = { message_id: number; content: Content; sponsor?: { url?: string; info?: string }; title?: string; button_text?: string }
 export type WebPage = { id: string; account_id: string; hostname: string; kind: string; status: 'ready' | 'queued' }
