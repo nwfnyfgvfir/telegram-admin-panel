@@ -73,7 +73,7 @@ chmod 600 .env
 
 ```dotenv
 # 预构建 GHCR 镜像地址与版本标签
-PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.11
+PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.12
 
 # 对外访问的 HTTPS 域名（不要加 https://，也不要带路径；如使用非 443 端口写 panel.example.com:8443）
 # 必须与 Nginx 的对外访问地址一致，否则登录和 WebSocket 会因 Origin 校验被拒
@@ -249,7 +249,7 @@ conda run -n telegram-admin-panel docker compose ps
 
 | 变量名 | 必填 | 格式与校验要求 | 说明与注意事项 |
 | --- | --- | --- | --- |
-| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.11` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
+| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.12` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
 | `PANEL_DOMAIN` | 是 | 对外 HTTPS 主机名（如 `panel.example.com` 或 `panel.example.com:8443`） | 生成 `PANEL_PUBLIC_ORIGIN=https://<PANEL_DOMAIN>` 用于 Origin 校验与 Web Push。必须与外部 Nginx 对外地址一致，**不要**加 `https://` 或路径 |
 | `PANEL_BIND` | 否 | `<IP>:<端口>`（默认 `127.0.0.1:8000`） | `panel` 容器映射到宿主机的监听地址。默认仅监听本机回环供本机 Nginx 反代；如端口冲突可改为 `127.0.0.1:8080` |
 | `PANEL_ADMIN_USERNAME` | 否 | 字符串（默认 `admin`） | 面板管理员登录用户名 |
@@ -273,12 +273,12 @@ conda run -n telegram-admin-panel docker compose ps
 ### 发布新版本镜像
 
 ```bash
-git tag v0.1.11
-git push origin v0.1.11
+git tag v0.1.12
+git push origin v0.1.12
 ```
 
 推送后工作流会自动生成并推送以下标签：
-- 稳定语义化版本（如 `v0.1.11`）：同时推送 `v0.1.11`、`0.1.11`、`0.1` 与 `latest`；
+- 稳定语义化版本（如 `v0.1.12`）：同时推送 `v0.1.12`、`0.1.12`、`0.1` 与 `latest`；
 - 预发布版本（如 `v0.1.0-rc.1`）：推送 `v0.1.0-rc.1` 与 `0.1.0-rc.1`（不覆盖 `latest`）；
 - 也可在 GitHub 仓库的 **Actions → Publish Docker image to GHCR** 页面点击 **Run workflow** 手动触发构建（生成 `sha-<commit>` 标签）。
 
@@ -373,7 +373,7 @@ conda run --no-capture-output -n telegram-admin-panel python -m uvicorn panel.ma
 
 - **账号代理出口**：TDLib 和 Chromium 的连接经账号 SOCKS5 中继转发。绑定 Resin 时使用 `Platform.<UUID>` 代理身份。出口变化时，仍可用的连接继续转发，新连接使用所选代理当前提供的出口。
 - **出口 IP 检测**：点击账号设置里的 **「检测当前出口」** 发起 HTTPS 请求，查看上次检测的公网 IP 和累计变化次数。首次成功检测建立基准，后续成功检测到不同的 IP 时加一。计数保存在账号数据中。
-- **账号级设备资料**：新账号保存面板名称、部署环境的系统版本、面板版本和 `zh-hans` 系统语言。隔离浏览器独立保存自己的 `User-Agent` 和 `zh-CN` 语言。账号保存的资料会在后续登录、重连和重启后复用。登录设备页的 `platform` 来自 Telegram 返回的会话记录。Telegram 返回 `FLOOD_WAIT` 时按服务端要求暂停写入。 [Telegram 设备字段](https://core.telegram.org/method/initConnection) · [Telegram 会话字段](https://core.telegram.org/constructor/authorization) · [Telegram 限流](https://core.telegram.org/api/errors)
+- **账号级设备指纹**：创建账号时，从 Windows、macOS、iOS 或 Android 中随机选择一套设备型号、系统版本、应用版本及同平台的浏览器 `User-Agent`，并保存系统语言 `zh-hans` 和浏览器语言 `zh-CN`。后续登录、重连和重启会复用账号已保存的资料。Telegram 官方登录设备列表的 `platform` 取自服务端返回的会话记录。Telegram 返回 `FLOOD_WAIT` 时按服务端要求暂停写入。 [Telegram 设备字段](https://core.telegram.org/method/initConnection) · [Telegram 会话字段](https://core.telegram.org/constructor/authorization) · [Telegram 限流](https://core.telegram.org/api/errors)
 - **容量与隐私边界**：默认容量为 1,000 个账号、32 个并发在线会话和 4 个并发隔离浏览器，实际并发受服务器配置、活跃度和媒体体积影响。密聊加密端点位于自托管服务中；Web Push 使用从主密钥派生的稳定 VAPID 密钥且仅投递账号/对话标识与静音状态（[RFC 8291](https://www.rfc-editor.org/rfc/rfc8291.html)）；小程序设备与安全存储按面板账号、Telegram 用户、机器人与来源隔离加密保存（[Telegram Web 事件](https://core.telegram.org/api/web-events)）。
 
 ### 本地测试与验收
