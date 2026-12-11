@@ -121,11 +121,13 @@ export type Content = {
   show_caption_above_media?: boolean
   product_info?: { title: string; description?: FormattedText }
 }
+export type SenderInfo = { name: string; photo_id?: number | null }
 export type Message = {
   id: number
   chat_id: number
   date: number
   is_outgoing: boolean
+  sender_id?: { '@type': string; user_id?: number; chat_id?: number }
   is_pinned?: boolean
   can_be_saved?: boolean
   sending_state?: { '@type': string; error?: { message: string } }
@@ -141,11 +143,33 @@ export type Chat = {
   title: string
   unread_count: number
   last_message?: Message
-  type: { '@type': string; user_id?: number; is_channel?: boolean }
+  last_read_outbox_message_id?: number
+  photo?: { small?: TdFile; big?: TdFile }
+  draft_message?: { input_message_text?: { text?: FormattedText } }
+  type: { '@type': string; user_id?: number; supergroup_id?: number; basic_group_id?: number; is_channel?: boolean }
   view_as_topics?: boolean
   is_marked_as_unread?: boolean
   notification_settings?: { mute_for?: number; use_default_mute_for?: boolean }
   positions?: { is_pinned: boolean; list: { '@type': string; chat_folder_id?: number } }[]
+}
+export type ChatInfo = {
+  id: number
+  title: string
+  kind: string
+  is_channel: boolean
+  view_as_topics: boolean
+  muted: boolean
+  mute_for: number
+  photo_file_id: number | null
+  username: string | null
+  description: string
+  member_count: number | null
+  status_text: string
+  invite_link: string | null
+  phone_number: string | null
+  is_bot: boolean
+  is_verified: boolean
+  user_id: number | null
 }
 export type SponsoredMessage = { message_id: number; content: Content; sponsor?: { url?: string; info?: string }; title?: string; button_text?: string }
 export type WebPage = { id: string; account_id: string; hostname: string; kind: string; status: 'ready' | 'queued' }

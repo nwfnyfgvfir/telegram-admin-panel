@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ContactRound, Ellipsis, FileText, LockKeyhole, MapPin, Pin, PinOff, SmilePlus } from 'lucide-react'
-import { post, type Content, type FormattedText, type InvoiceSource, type Message, type SponsoredMessage } from './api'
+import { ContactRound, Ellipsis, FileText, LockKeyhole, MapPin, Pin, PinOff, Reply, SmilePlus } from 'lucide-react'
+import { post, type Content, type FormattedText, type InvoiceSource, type Message, type SenderInfo, type SponsoredMessage } from './api'
 import { CustomEmoji, StickerAsset } from './StickerPicker'
-import { dateLabel, Modal, openContextMenu } from './ui'
+import { ChatAvatar, dateLabel, messageClockLabel, Modal, openContextMenu } from './ui'
 
 const TYPES: Record<string, string> = {
   messagePhoto: '图片', messageVideo: '视频', messageDocument: '文件', messageAudio: '音频',
@@ -184,8 +184,13 @@ function PollBubble({ poll, path, onLink, onVote }: {
   </div>
 }
 
-export function MessageBubble({ path, message, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onPin, onReact, onReactionPicker, onLink, onCommand, onBot, onInvoice, onVote, onStopPoll, onChecklist, replyPreview, onQuotedReply }: {
-  path: string; message: Message; onReply: () => void; onEdit: () => void; onDelete: () => void; onForward: () => void;
+function senderTone(name: string) {
+  return (Array.from(name).reduce((total, char) => total + char.charCodeAt(0), 0) % 6 + 6) % 6
+}
+
+export function MessageBubble({ path, message, sender, showSender, showAvatar, grouped, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onPin, onReact, onReactionPicker, onLink, onCommand, onBot, onInvoice, onVote, onStopPoll, onChecklist, replyPreview, onQuotedReply }: {
+  path: string; message: Message; sender?: SenderInfo; showSender?: boolean; showAvatar?: boolean; grouped?: boolean
+  onReply: () => void; onEdit: () => void; onDelete: () => void; onForward: () => void;
   onReact: (emoji: string) => void; onReactionPicker: () => void; onLink: (url: string) => void;
   onCommand?: (command: string) => void; onPin?: () => void
   onBot: (row: number, column: number) => void; onInvoice: (source: InvoiceSource) => void
@@ -197,7 +202,14 @@ export function MessageBubble({ path, message, selected, highlighted, onSelect, 
   const pending = message.sending_state?.['@type']
   const checklist = message.content.list
   const menu = useRef<HTMLDivElement>(null)
-  return <article data-message={message.id} className={`message-row ${message.is_outgoing ? 'outgoing' : ''}${highlighted ? ' highlighted' : ''}`}
+  return <article data-message={message.id}
+    className={`message-row${message.is_outgoing ? ' outgoing' : ''}${highlighted ? ' highlighted' : ''}${grouped ? ' grouped' : ''}${showAvatar ? ' has-sender-col' : ''}`}
+    onDoubleClick={(event) => {
+      if (selected !== undefined) return
+      if ((event.target as Element).closest('button, a, input, textarea, video, audio, [popover]')) return
+      window.getSelection()?.removeAllRanges()
+      onReply()
+    }}
     onContextMenu={(event) => {
       const selection = window.getSelection()
       if ((event.target as Element).closest('input, textarea, video, audio, [popover]') ||
@@ -206,7 +218,11 @@ export function MessageBubble({ path, message, selected, highlighted, onSelect, 
       openContextMenu(menu.current, event.clientX, event.clientY)
     }}>
     {selected !== undefined ? <input type="checkbox" aria-label="选择消息" checked={selected} onChange={onSelect} /> : null}
+    {!message.is_outgoing && showAvatar ? <span className="message-sender-avatar">
+      {sender ? <ChatAvatar path={path} name={sender.name} fileId={sender.photo_id} size="sm" /> : null}
+    </span> : null}
     <div className="bubble">
+      {showSender && sender ? <div className={`message-sender-name sender-tone-${senderTone(sender.name)}`}>{sender.name}</div> : null}
       {onQuotedReply ? <button type="button" className="quoted-message" onClick={onQuotedReply}>
         {message.reply_to?.quote?.text?.text || replyPreview || '查看原消息'}</button> : null}
       {message.content.poll ? <PollBubble poll={message.content.poll} path={path} onLink={onLink} onVote={onVote} />
@@ -223,13 +239,17 @@ export function MessageBubble({ path, message, selected, highlighted, onSelect, 
         reaction.type.emoji ? <button key={reaction.type.emoji} className="reaction-chip" aria-pressed={reaction.is_chosen}
           onClick={() => onReact(reaction.type.emoji!)}>{reaction.type.emoji} {reaction.total_count}</button>
           : <span key={i}>{reaction.type['@type'] === 'reactionTypePaid' ? '⭐' : '✦'} {reaction.total_count}</span>)}</div> : null}
-      <small className="message-time">{message.is_pinned ? <Pin size={11} aria-label="已置顶消息" /> : null}
-        {dateLabel(message.date)}{pending ? pending.endsWith('Failed') ? ' · 发送失败' : ' · 发送中' : ''}</small>
+      <small className="message-time" title={dateLabel(message.date)}>{message.is_pinned ? <Pin size={11} aria-label="已置顶消息" /> : null}
+        {messageClockLabel(message.date)}{pending ? pending.endsWith('Failed') ? ' · 发送失败' : ' · 发送中' : ''}</small>
     </div>
-    <button className="icon-button message-menu-button" type="button" title="消息操作" aria-label="消息操作" onClick={(event) => {
-      const trigger = event.currentTarget.getBoundingClientRect()
-      openContextMenu(menu.current, trigger.left, trigger.bottom)
-    }}><Ellipsis size={17} /></button>
+    <span className="message-hover-actions">
+      <button className="icon-button message-menu-button" type="button" title="回复消息（双击消息也可回复）" aria-label="回复消息"
+        onClick={onReply}><Reply size={15} /></button>
+      <button className="icon-button message-menu-button" type="button" title="消息操作" aria-label="消息操作" onClick={(event) => {
+        const trigger = event.currentTarget.getBoundingClientRect()
+        openContextMenu(menu.current, trigger.left, trigger.bottom)
+      }}><Ellipsis size={16} /></button>
+    </span>
     <div className="action-popover" popover="auto" ref={menu} aria-label="消息操作" onClick={(event) => {
       if ((event.target as HTMLElement).closest('button')) menu.current?.hidePopover()
     }}>

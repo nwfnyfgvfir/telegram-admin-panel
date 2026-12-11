@@ -221,6 +221,165 @@ async def get_chat(request: Request, account: AccountId, chat_id: int):
     return safe_json(await request.app.state.panel.pool.call(account, td("getChat", chat_id=chat_id)))
 
 
+@router.post("/accounts/{account_id}/saved-messages")
+async def saved_messages_chat(request: Request, account: AccountId):
+    pool = request.app.state.panel.pool
+    me = await pool.call(account, td("getMe"))
+    user_id = me.get("id")
+    if not user_id:
+        raise HTTPException(502, "无法获取当前账号信息")
+    return safe_json(await pool.call(account, td("createPrivateChat", user_id=user_id, force=False)))
+
+
+def _user_status_label(status: dict | None) -> str:
+    kind = (status or {}).get("@type")
+    if kind == "userStatusOnline":
+        return "在线"
+    if kind == "userStatusRecently":
+        return "近期上线"
+    if kind == "userStatusLastWeek":
+        return "一周内上线"
+    if kind == "userStatusLastMonth":
+        return "一月内上线"
+    if kind == "userStatusOffline" and isinstance((status or {}).get("was_online"), int):
+        return "离线"
+    return ""
+
+
+@router.get("/accounts/{account_id}/chats/{chat_id}/info")
+async def get_chat_info(request: Request, account: AccountId, chat_id: int):
+    pool = request.app.state.panel.pool
+    chat = await pool.call(account, td("getChat", chat_id=chat_id))
+    chat_type = chat.get("type") or {}
+    kind = chat_type.get("@type", "")
+    settings = chat.get("notification_settings") or {}
+    mute_for = int(settings.get("mute_for") or 0)
+    photo = (chat.get("photo") or {}).get("big") or (chat.get("photo") or {}).get("small") or {}
+    info: dict = {
+        "id": chat.get("id", chat_id),
+        "title": chat.get("title", ""),
+        "kind": kind,
+        "is_channel": bool(chat_type.get("is_channel")),
+        "view_as_topics": bool(chat.get("view_as_topics")),
+        "muted": mute_for > 0,
+        "mute_for": mute_for,
+        "photo_file_id": photo.get("id"),
+        "username": None,
+        "description": "",
+        "member_count": None,
+        "status_text": "",
+        "invite_link": None,
+        "phone_number": None,
+        "is_bot": False,
+        "is_verified": False,
+        "user_id": None,
+    }
+    if kind in {"chatTypePrivate", "chatTypeSecret", "chatTypeSecretChat"} and chat_type.get("user_id"):
+        user_id = chat_type["user_id"]
+        info["user_id"] = user_id
+        user, full = await asyncio.gather(
+            pool.call(account, td("getUser", user_id=user_id)),
+            pool.call(account, td("getUserFullInfo", user_id=user_id)),
+            return_exceptions=True,
+        )
+        if isinstance(user, dict):
+            usernames = (user.get("usernames") or {}).get("active_usernames") or []
+            info["username"] = usernames[0] if usernames else None
+            info["phone_number"] = user.get("phone_number") or None
+            user_type = (user.get("type") or {}).get("@type")
+            info["is_bot"] = user_type == "userTypeBot"
+            info["is_verified"] = bool((user.get("verification_status") or {}).get("is_verified") or user.get("is_verified"))
+            info["status_text"] = "机器人" if info["is_bot"] else _user_status_label(user.get("status"))
+        if isinstance(full, dict):
+            info["description"] = (full.get("bio") or {}).get("text", "")
+    elif kind == "chatTypeSupergroup" and chat_type.get("supergroup_id"):
+        sg_id = chat_type["supergroup_id"]
+        sg, full = await asyncio.gather(
+            pool.call(account, td("getSupergroup", supergroup_id=sg_id)),
+            pool.call(account, td("getSupergroupFullInfo", supergroup_id=sg_id)),
+            return_exceptions=True,
+        )
+        if isinstance(sg, dict):
+            usernames = (sg.get("usernames") or {}).get("active_usernames") or []
+            info["username"] = usernames[0] if usernames else None
+            info["member_count"] = sg.get("member_count")
+            info["is_verified"] = bool((sg.get("verification_status") or {}).get("is_verified") or sg.get("is_verified"))
+        if isinstance(full, dict):
+            info["description"] = full.get("description", "")
+            if full.get("member_count") is not None:
+                info["member_count"] = full.get("member_count")
+            info["invite_link"] = (full.get("invite_link") or {}).get("invite_link")
+    elif kind == "chatTypeBasicGroup" and chat_type.get("basic_group_id"):
+        bg_id = chat_type["basic_group_id"]
+        bg, full = await asyncio.gather(
+            pool.call(account, td("getBasicGroup", basic_group_id=bg_id)),
+            pool.call(account, td("getBasicGroupFullInfo", basic_group_id=bg_id)),
+            return_exceptions=True,
+        )
+        if isinstance(bg, dict):
+            info["member_count"] = bg.get("member_count")
+        if isinstance(full, dict):
+            info["description"] = full.get("description", "")
+            info["invite_link"] = (full.get("invite_link") or {}).get("invite_link")
+    return safe_json(info)
+
+
+class ChatMute(Input):
+    muted: bool
+
+
+@router.put("/accounts/{account_id}/chats/{chat_id}/mute")
+async def mute_chat(request: Request, account: AccountId, chat_id: int, body: ChatMute):
+    pool = request.app.state.panel.pool
+    chat = await pool.call(account, td("getChat", chat_id=chat_id))
+    current = dict(chat.get("notification_settings") or {})
+    current.pop("@type", None)
+    mute_for = 2147483647 if body.muted else 0
+    settings = td("chatNotificationSettings", **{
+        "use_default_mute_for": False,
+        "mute_for": mute_for,
+        "use_default_sound": current.get("use_default_sound", True),
+        "sound_id": str(current.get("sound_id", "0")),
+        "use_default_show_preview": current.get("use_default_show_preview", True),
+        "show_preview": current.get("show_preview", True),
+        "use_default_mute_stories": current.get("use_default_mute_stories", True),
+        "mute_stories": current.get("mute_stories", False),
+        "use_default_story_sound": current.get("use_default_story_sound", True),
+        "story_sound_id": str(current.get("story_sound_id", "0")),
+        "use_default_show_story_poster": current.get("use_default_show_story_poster", True),
+        "show_story_poster": current.get("show_story_poster", True),
+        "use_default_disable_pinned_message_notifications": current.get("use_default_disable_pinned_message_notifications", True),
+        "disable_pinned_message_notifications": current.get("disable_pinned_message_notifications", False),
+        "use_default_disable_mention_notifications": current.get("use_default_disable_mention_notifications", True),
+        "disable_mention_notifications": current.get("disable_mention_notifications", False),
+    })
+    await pool.call(account, td("setChatNotificationSettings", chat_id=chat_id, notification_settings=settings))
+    return {"muted": body.muted, "mute_for": mute_for}
+
+
+SHARED_MEDIA_FILTERS = {
+    "media": "searchMessagesFilterPhotoAndVideo",
+    "files": "searchMessagesFilterDocument",
+    "links": "searchMessagesFilterUrl",
+    "voice": "searchMessagesFilterVoiceNote",
+}
+
+
+@router.get("/accounts/{account_id}/chats/{chat_id}/shared-media")
+async def shared_media(
+    request: Request, account: AccountId, chat_id: int,
+    kind: Literal["media", "files", "links", "voice"] = "media",
+    before: int = 0, limit: int = Query(24, ge=1, le=50),
+):
+    pool = request.app.state.panel.pool
+    result = await pool.call(account, td(
+        "searchChatMessages", chat_id=chat_id, query="", from_message_id=before, offset=0, limit=limit + 1,
+        filter=td(SHARED_MEDIA_FILTERS[kind]),
+    ))
+    items = [item for item in result.get("messages", []) if item["id"] != before][:limit]
+    return {"items": safe_json(items), "next": items[-1]["id"] if len(items) >= limit else None}
+
+
 @router.get("/accounts/{account_id}/search")
 async def global_search(request: Request, account: AccountId, query: str = Query(min_length=1, max_length=200),
                         offset: str = Query("", max_length=2000)):
@@ -233,6 +392,40 @@ async def global_search(request: Request, account: AccountId, query: str = Query
                                    return_exceptions=True)
     titles = {chat["id"]: chat["title"] for chat in records if isinstance(chat, dict) and chat.get("title")}
     return safe_json({**result, "chat_titles": titles})
+
+
+async def _resolve_senders(pool, account: str, items: list[dict]) -> dict[str, dict]:
+    user_ids: list[int] = []
+    chat_ids: list[int] = []
+    seen_users: set[int] = set()
+    seen_chats: set[int] = set()
+    for item in items:
+        sender = item.get("sender_id") or {}
+        if sender.get("@type") == "messageSenderUser" and isinstance(sender.get("user_id"), int):
+            uid = sender["user_id"]
+            if uid not in seen_users and len(user_ids) < 40:
+                seen_users.add(uid)
+                user_ids.append(uid)
+        elif sender.get("@type") == "messageSenderChat" and isinstance(sender.get("chat_id"), int):
+            cid = sender["chat_id"]
+            if cid not in seen_chats and len(chat_ids) < 20:
+                seen_chats.add(cid)
+                chat_ids.append(cid)
+    users, chats_res = await asyncio.gather(
+        asyncio.gather(*(pool.call(account, td("getUser", user_id=uid)) for uid in user_ids), return_exceptions=True),
+        asyncio.gather(*(pool.call(account, td("getChat", chat_id=cid)) for cid in chat_ids), return_exceptions=True),
+    )
+    senders: dict[str, dict] = {}
+    for uid, record in zip(user_ids, users):
+        if isinstance(record, dict):
+            name = " ".join(part for part in (record.get("first_name"), record.get("last_name")) if part) or "Telegram 用户"
+            photo = (record.get("profile_photo") or {}).get("small") or {}
+            senders[f"u:{uid}"] = {"name": name, "photo_id": photo.get("id")}
+    for cid, record in zip(chat_ids, chats_res):
+        if isinstance(record, dict):
+            photo = (record.get("photo") or {}).get("small") or {}
+            senders[f"c:{cid}"] = {"name": record.get("title") or "Telegram 对话", "photo_id": photo.get("id")}
+    return senders
 
 
 @router.get("/accounts/{account_id}/chats/{chat_id}/history")
@@ -251,7 +444,8 @@ async def history(
         body = td("getChatHistory", chat_id=chat_id, from_message_id=start, offset=offset, limit=51, only_local=False)
     history = await pool.call(account, body)
     items = [item for item in history.get("messages", []) if item["id"] != before]
-    return {"items": safe_json(items), "next": items[-1]["id"] if items else None}
+    senders = await _resolve_senders(pool, account, items)
+    return {"items": safe_json(items), "next": items[-1]["id"] if items else None, "senders": safe_json(senders)}
 
 
 @router.get("/accounts/{account_id}/chats/{chat_id}/messages/{message_id}")

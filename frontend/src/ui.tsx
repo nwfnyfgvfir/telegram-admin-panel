@@ -11,10 +11,24 @@ export function StatusPill({ status }: { status: Status }) {
   return <span className={`pill status-${status}`}><i />{STATUS[status]}</span>
 }
 
-export function Avatar({ name, seed = 0, small = false }: { name: string; seed?: number; small?: boolean }) {
+export function Avatar({ name, seed = 0, small = false, circle = false }: { name: string; seed?: number; small?: boolean; circle?: boolean }) {
   const glyph = /[\u3400-\u9fff]/u.test(name) ? name.slice(0, 2) : name.split(/\s+/).map((n) => n[0]).join('').slice(0, 2)
   const color = (Array.from(name).reduce((total, char) => total + char.charCodeAt(0), seed) % 6 + 6) % 6
-  return <span className={`avatar tone-${color} ${small ? 'avatar-small' : ''}`} aria-hidden="true">{glyph || 'T'}</span>
+  return <span className={`avatar tone-${color}${small ? ' avatar-small' : ''}${circle ? ' avatar-circle' : ''}`} aria-hidden="true">{glyph || 'T'}</span>
+}
+
+export function ChatAvatar({ path, name, fileId, size = 'md' }: {
+  path: string; name: string; fileId?: number | null; size?: 'sm' | 'md' | 'lg'
+}) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => { setFailed(false) }, [fileId, path])
+  if (fileId && !failed) {
+    return <img className={`chat-avatar chat-avatar-${size}`} src={`/api${path}/files/${fileId}?inline=true`}
+      alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
+  }
+  const glyph = /[\u3400-\u9fff]/u.test(name) ? name.slice(0, 2) : name.split(/\s+/).map((n) => n[0]).join('').slice(0, 2)
+  const color = (Array.from(name).reduce((total, char) => total + char.charCodeAt(0), 0) % 6 + 6) % 6
+  return <span className={`avatar avatar-circle chat-avatar-${size} tone-${color}`} aria-hidden="true">{glyph || 'T'}</span>
 }
 
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
@@ -90,4 +104,41 @@ export function ExitValue({ route }: { route: Pick<Egress, 'ip' | 'status'> | nu
 export function dateLabel(timestamp?: number) {
   if (!timestamp) return '—'
   return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(timestamp * 1000)
+}
+
+const chatTimeOnly = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+
+export function chatTimeLabel(timestamp?: number) {
+  if (!timestamp) return ''
+  const date = new Date(timestamp * 1000)
+  const now = new Date()
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const targetStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+  const diffDays = Math.round((todayStart - targetStart) / 86400000)
+  if (diffDays === 0) return chatTimeOnly.format(date)
+  if (diffDays === 1) return '昨天'
+  if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}/${date.getDate()}`
+  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`
+}
+
+export function messageDayKey(timestamp: number) {
+  const date = new Date(timestamp * 1000)
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`
+}
+
+export function messageDayLabel(timestamp: number) {
+  const date = new Date(timestamp * 1000)
+  const now = new Date()
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const targetStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+  const diffDays = Math.round((todayStart - targetStart) / 86400000)
+  if (diffDays === 0) return '今天'
+  if (diffDays === 1) return '昨天'
+  if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}月${date.getDate()}日`
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`
+}
+
+export function messageClockLabel(timestamp?: number) {
+  if (!timestamp) return ''
+  return chatTimeOnly.format(new Date(timestamp * 1000))
 }

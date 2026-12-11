@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Archive, ArchiveRestore, ArrowUpRight, Clock3, Ellipsis, List, Mail, Pin, PinOff } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowUpRight, Bell, BellOff, Check, CheckCheck, Clock3, Ellipsis, List, Mail, Pin, PinOff } from 'lucide-react'
 import { api, errorText, type Chat, type Message } from './api'
 import { contentText } from './ChatMessage'
-import { Avatar, dateLabel, Empty, Err, Modal, openContextMenu } from './ui'
+import { ChatAvatar, chatTimeLabel, dateLabel, Empty, Err, Modal, openContextMenu } from './ui'
 
 type Pins = { items: Message[]; next: number | null }
 
@@ -93,11 +93,11 @@ export function ScheduledMessages({ path, chat, onClose }: { path: string; chat:
   </Modal>
 }
 
-export type ConversationAction = 'archive' | 'unarchive' | 'mark_unread' | 'pin' | 'scheduled'
+export type ConversationAction = 'archive' | 'unarchive' | 'mark_unread' | 'pin' | 'scheduled' | 'mute' | 'unmute'
 export type ChatPosition = NonNullable<Chat['positions']>[number]
 
-export function ConversationRow({ chat, selected, archived, folder, onOpen, onAction }: {
-  chat: Chat; selected: boolean; archived: boolean; folder: string; onOpen: () => void
+export function ConversationRow({ path, chat, selected, archived, folder, onOpen, onAction }: {
+  path: string; chat: Chat; selected: boolean; archived: boolean; folder: string; onOpen: () => void
   onAction: (action: ConversationAction, position?: ChatPosition) => void
 }) {
   const popover = useRef<HTMLDivElement>(null)
@@ -105,6 +105,10 @@ export function ConversationRow({ chat, selected, archived, folder, onOpen, onAc
   const position = chat.positions?.find(({ list }) => folder
     ? list.chat_folder_id === Number(folder) : list['@type'] === (archived ? 'chatListArchive' : 'chatListMain'))
   const canArchive = !archivedPosition && (!archived || Boolean(chat.positions?.some(({ list }) => list['@type'] === 'chatListMain')))
+  const muted = (chat.notification_settings?.mute_for ?? 0) > 0
+  const draftText = chat.draft_message?.input_message_text?.text?.text?.trim()
+  const outgoing = Boolean(chat.last_message?.is_outgoing)
+  const readOutbox = outgoing && chat.last_message && (chat.last_read_outbox_message_id ?? 0) >= chat.last_message.id
 
   function act(action: ConversationAction) {
     popover.current?.hidePopover()
@@ -116,9 +120,28 @@ export function ConversationRow({ chat, selected, archived, folder, onOpen, onAc
     openContextMenu(popover.current, event.clientX, event.clientY)
   }}>
     <button className="chat-preview" onClick={onOpen}>
-      <Avatar name={chat.title} /><span><strong>{chat.title}</strong><small>{chat.last_message ? contentText(chat.last_message.content) : '暂无消息'}</small></span>
-      {position?.is_pinned ? <Pin size={14} aria-label="已置顶对话" /> : null}
-      {chat.unread_count ? <em>{chat.unread_count}</em> : chat.is_marked_as_unread ? <i className="chat-unread-dot" aria-label="未读" /> : null}
+      <ChatAvatar path={path} name={chat.title} fileId={chat.photo?.small?.id} size="md" />
+      <span className="chat-preview-body">
+        <span className="chat-preview-top">
+          <strong className="chat-preview-title">{chat.title}</strong>
+          {muted ? <BellOff size={12} className="chat-mute-icon" aria-label="已静音" /> : null}
+          <span className="chat-preview-meta">
+            {outgoing ? (readOutbox ? <CheckCheck size={13} className="chat-tick read" /> : <Check size={13} className="chat-tick" />) : null}
+            {chat.last_message?.date ? <time className="chat-row-time">{chatTimeLabel(chat.last_message.date)}</time> : null}
+          </span>
+        </span>
+        <span className="chat-preview-bottom">
+          <small className="chat-preview-snippet">
+            {draftText ? <><span className="chat-draft-tag">草稿: </span>{draftText}</>
+              : chat.last_message ? contentText(chat.last_message.content) : '暂无消息'}
+          </small>
+          <span className="chat-preview-badges">
+            {position?.is_pinned ? <Pin size={13} className="chat-pin-icon" aria-label="已置顶对话" /> : null}
+            {chat.unread_count ? <em className={muted ? 'unread-muted' : undefined}>{chat.unread_count}</em>
+              : chat.is_marked_as_unread ? <i className={`chat-unread-dot${muted ? ' unread-muted' : ''}`} aria-label="未读" /> : null}
+          </span>
+        </span>
+      </span>
     </button>
     <button className="icon-button conversation-menu-button" aria-label={`${chat.title}的对话操作`} onClick={(event) => {
       const trigger = event.currentTarget.getBoundingClientRect()
@@ -127,6 +150,8 @@ export function ConversationRow({ chat, selected, archived, folder, onOpen, onAc
     <div ref={popover} popover="auto" className="action-popover" aria-label="对话操作">
       {position ? <button onClick={() => act('pin')}>{position.is_pinned ? <PinOff size={15} /> : <Pin size={15} />}
         {position.is_pinned ? '取消置顶对话' : '置顶对话'}</button> : null}
+      <button onClick={() => act(muted ? 'unmute' : 'mute')}>{muted ? <Bell size={15} /> : <BellOff size={15} />}
+        {muted ? '取消静音' : '静音对话'}</button>
       <button onClick={() => act(canArchive ? 'archive' : 'unarchive')}>{canArchive ? <Archive size={15} /> : <ArchiveRestore size={15} />}
         {canArchive ? '归档对话' : '移出归档'}</button>
       <button onClick={() => act('mark_unread')}><Mail size={15} />标为未读</button>

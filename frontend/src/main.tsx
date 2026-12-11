@@ -68,6 +68,7 @@ function App() {
   const [data, setData] = useState<Workspace | null>(null)
   const [view, setView] = useState<View>('accounts')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const autoCollapsedForChats = useRef(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const mobileNav = useRef<HTMLDialogElement>(null)
   const [focus, setFocus] = useState<string | null>(null)
@@ -106,7 +107,7 @@ function App() {
   useEffect(() => {
     if (!authenticated || !data || !notificationAccount) return
     const account = data.accounts.find((candidate) => candidate.id === notificationAccount)
-    if (account) { mobileNav.current?.close(); setFocus(account.id); setView('chats') }
+    if (account) { mobileNav.current?.close(); setFocus(account.id); navigateTo('chats') }
     const address = new URL(location.href)
     address.searchParams.delete('account')
     if (address.href !== location.href) history.replaceState(history.state, '', address.href)
@@ -136,7 +137,19 @@ function App() {
       setEditor(null)
     } catch (error) { notify(errorText(error), 'error') }
   }
-  function openAccount(account: Account) { setFocus(account.id); setView('chats') }
+  function navigateTo(next: View) {
+    if (next === 'chats' && view !== 'chats') {
+      if (!sidebarCollapsed) {
+        autoCollapsedForChats.current = true
+        setSidebarCollapsed(true)
+      }
+    } else if (next !== 'chats' && view === 'chats' && autoCollapsedForChats.current) {
+      autoCollapsedForChats.current = false
+      setSidebarCollapsed(false)
+    }
+    setView(next)
+  }
+  function openAccount(account: Account) { setFocus(account.id); navigateTo('chats') }
 
   if (!session) return <div className="boot"><Layers3 size={29} />{bootError ? <><Err message={bootError} /><button className="button secondary" onClick={() => void getSession()}>重试</button></> : '连接管理面板…'}</div>
   if (!session.authenticated) return <SignIn demo={session.demo} onSignIn={setSession} />
@@ -146,7 +159,7 @@ function App() {
   return <div className={`workspace${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
     <aside className="sidebar" id="workspace-sidebar">
       <Brand />
-      <WorkspaceNav view={view} onNavigate={setView} />
+      <WorkspaceNav view={view} onNavigate={navigateTo} />
       <div className="sidebar-bottom">
         <div className="runtime-marker"><Activity size={15} /><div><strong>{session.demo ? '演示环境' : '自托管工作台'}</strong><small>{session.demo ? '示例数据仅供预览' : '单管理员'}</small></div></div>
         <a className="sidebar-repo-link" href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer"
@@ -164,7 +177,7 @@ function App() {
         <WorkspaceNav view={view} onNavigate={(next) => {
           mobileNav.current?.close()
           if (view !== next) window.scrollTo(0, 0)
-          setView(next)
+          navigateTo(next)
         }} />
         <div className="mobile-nav-footer">
           <a className="sidebar-repo-link" href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer"
@@ -188,7 +201,10 @@ function App() {
               setMobileNavOpen(true)
             }}><Menu size={22} /></button>
           <button type="button" className="icon-button sidebar-toggle" title={sidebarLabel} aria-label={sidebarLabel} aria-controls="workspace-sidebar"
-            aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}>
+            aria-expanded={!sidebarCollapsed} onClick={() => {
+              autoCollapsedForChats.current = false
+              setSidebarCollapsed((collapsed) => !collapsed)
+            }}>
             {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
           </button><span className="breadcrumb-root">工作台</span><ChevronRight size={14} className="breadcrumb-root" /><strong>{nav.name}</strong>
           {data?.version ? <span className="app-version" title="面板版本">v{data.version}</span> : null}

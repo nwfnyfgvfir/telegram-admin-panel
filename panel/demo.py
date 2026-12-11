@@ -87,6 +87,7 @@ class DemoRuntime:
         self.archived_chats: set[tuple[str, int]] = set()
         self.pinned_chats: set[tuple[str, int, str]] = set()
         self.unread_chats: set[tuple[str, int]] = set()
+        self.muted_chats: set[tuple[str, int]] = set()
         self.created_chats: dict[tuple[str, int], tuple[str, dict]] = {}
         self.chat_folders: dict[str, dict[int, dict]] = defaultdict(dict)
         self.stories: dict[tuple[str, int], dict[int, dict]] = defaultdict(dict)
@@ -213,16 +214,43 @@ class DemoRuntime:
         if method == "getChat":
             item = next((row for row in CHAT_FIXTURES if row[0] == chat_id), None)
             title = item[1] if item else DEMO_USERS.get(chat_id, ("演示对话", "", False))[0]
-            category = {"@type": item[4] if item else "chatTypePrivate", "user_id": chat_id if chat_id in DEMO_USERS else 202}
+            kind = item[4] if item else "chatTypePrivate"
+            category: dict = {"@type": kind, "user_id": chat_id if chat_id in DEMO_USERS else 202}
+            if kind == "chatTypeSupergroup":
+                category = {"@type": kind, "supergroup_id": chat_id, "is_channel": False}
+            elif kind == "chatTypeBasicGroup":
+                category = {"@type": kind, "basic_group_id": chat_id}
             if chat_key in self.created_chats:
                 title, category = self.created_chats[chat_key]
             listing = "chatListArchive" if chat_key in self.archived_chats else "chatListMain"
+            mute_for = 2147483647 if chat_key in self.muted_chats else 0
             return {"@type": "chat", "id": chat_id, "title": title,
                     "unread_count": item[3] if item else 0, "type": category,
                     "last_message": history[0] if history else None, "permissions": {},
+                    "last_read_outbox_message_id": history[0]["id"] if history else 0,
+                    "notification_settings": {"mute_for": mute_for, "use_default_mute_for": False},
                     "positions": [{"list": {"@type": listing}, "is_pinned": (*chat_key, listing) in self.pinned_chats}],
                     "is_marked_as_unread": chat_key in self.unread_chats,
                     "view_as_topics": chat_id == DEMO_FORUM, "draft_message": self.store.demo_draft(account_id, chat_id, 0)}
+        if method == "setChatNotificationSettings":
+            settings = body.get("notification_settings") or {}
+            mute_for = int(settings.get("mute_for") or 0)
+            if mute_for > 0:
+                self.muted_chats.add(chat_key)
+            else:
+                self.muted_chats.discard(chat_key)
+            self.add_update(account_id, {"@type": "updateChatNotificationSettings", "chat_id": chat_id,
+                                         "notification_settings": {"mute_for": mute_for, "use_default_mute_for": False}})
+            return {"@type": "ok"}
+        if method == "getSupergroup":
+            return {"id": body["supergroup_id"], "usernames": {"active_usernames": ["workspace_demo"]}, "member_count": 128}
+        if method == "getSupergroupFullInfo":
+            return {"description": "演示超级群组与协作公告", "member_count": 128,
+                    "invite_link": {"invite_link": "https://t.me/+demo_workspace"}}
+        if method == "getBasicGroup":
+            return {"id": body["basic_group_id"], "member_count": 6}
+        if method == "getBasicGroupFullInfo":
+            return {"description": "演示群组", "invite_link": {"invite_link": "https://t.me/+demo_group"}}
         if method in {"addChatToList", "toggleChatIsPinned", "toggleChatIsMarkedAsUnread"}:
             if method == "addChatToList":
                 self.archived_chats.discard(chat_key)
@@ -265,9 +293,25 @@ class DemoRuntime:
             query = body.get("query", "")
             before = body.get("from_message_id", 0)
             topic = body.get("topic_id")
-            pinned = (body.get("filter") or {}).get("@type") == "searchMessagesFilterPinned"
+            filter_type = (body.get("filter") or {}).get("@type")
+            def matches_filter(item: dict) -> bool:
+                if not filter_type:
+                    return True
+                if filter_type == "searchMessagesFilterPinned":
+                    return bool(item.get("is_pinned"))
+                content_type = (item.get("content") or {}).get("@type", "")
+                if filter_type == "searchMessagesFilterPhotoAndVideo":
+                    return content_type in {"messagePhoto", "messageVideo"}
+                if filter_type == "searchMessagesFilterDocument":
+                    return content_type == "messageDocument"
+                if filter_type == "searchMessagesFilterVoiceNote":
+                    return content_type == "messageVoiceNote"
+                if filter_type == "searchMessagesFilterUrl":
+                    text = ((item.get("content") or {}).get("text") or {}).get("text", "")
+                    return "http://" in text or "https://" in text
+                return True
             items = [item for item in history if (not topic or item.get("topic_id") == topic)
-                     and (not pinned or item.get("is_pinned"))
+                     and matches_filter(item)
                      and (not query or query.casefold() in (item["content"].get("text") or item["content"].get("caption")
                                                             or {}).get("text", "").casefold())]
             start = next((index for index, item in enumerate(items) if item["id"] <= before), len(items)) if before else 0
@@ -361,7 +405,9 @@ class DemoRuntime:
         if method in {"createPrivateChat", "createNewSecretChat", "createNewBasicGroupChat", "createNewSupergroupChat"}:
             user_id = body.get("user_id")
             if method == "createPrivateChat":
-                return await self.call(account_id, {"@type": "getChat", "chat_id": user_id})
+                me_id = (self.active.get(account_id) or {}).get("user", {}).get("id")
+                target_id = 203 if user_id == me_id else user_id
+                return await self.call(account_id, {"@type": "getChat", "chat_id": target_id})
             self.counter += 1
             title = body.get("title") or DEMO_USERS.get(user_id, ("演示会话", "", False))[0]
             kind = {"createNewSecretChat": "chatTypeSecretChat", "createNewBasicGroupChat": "chatTypeBasicGroup",
