@@ -1,23 +1,23 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
+  AtSign,
   Ban,
+  ChevronRight,
+  FileText,
   Folder,
   Globe,
-  KeyRound,
   Lock,
   MessageSquare,
   Plus,
   Search,
-  Shield,
   Trash2,
   Upload,
   UserPlus,
+  UserRound,
 } from 'lucide-react'
 import { api, errorText, post, type Chat, type Notify } from './api'
-import { ContactImport } from './ContactImport'
 import { choiceEndpoint, EntityPicker, type Choice } from './EntityPicker'
-import { LoginDevices } from './LoginDevices'
-import { ChatAvatar, dateLabel, Err, Modal } from './ui'
+import { ChatAvatar, dateLabel, Err } from './ui'
 
 type ProfileData = {
   id: number
@@ -29,101 +29,87 @@ type ProfileData = {
   photo_file_id: number | null
 }
 
-export function ProfileModal({
-  path, accountName, onClose, notify,
-}: {
-  path: string; accountName: string; onClose: () => void; notify: Notify
+const profileFields = [
+  { id: 'rename', label: '姓名', icon: UserRound },
+  { id: 'username', label: '用户名', icon: AtSign },
+  { id: 'bio', label: '个人简介', icon: FileText },
+] as const
+
+export function ProfilePanel({ path, accountName, notify }: {
+  path: string; accountName: string; notify: Notify
 }) {
-  const [initial, setInitial] = useState<ProfileData | null>(null)
-  const [firstName, setFirstName] = useState('')
-  const [lastName, setLastName] = useState('')
-  const [username, setUsername] = useState('')
-  const [bio, setBio] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [profile, setProfile] = useState<ProfileData | null>(null)
+  const [editing, setEditing] = useState<typeof profileFields[number]['id'] | null>(null)
+  const [retry, setRetry] = useState(0)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
     const controller = new AbortController()
-    setLoading(true)
     setError('')
     void api<ProfileData>(`${path}/profile`, { signal: controller.signal })
-      .then((data) => {
-        if (controller.signal.aborted) return
-        setInitial(data)
-        setFirstName(data.first_name || '')
-        setLastName(data.last_name || '')
-        setUsername(data.username || '')
-        setBio(data.bio || '')
-      })
+      .then((data) => { if (!controller.signal.aborted) setProfile(data) })
       .catch((failure: unknown) => { if (!controller.signal.aborted) setError(errorText(failure)) })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [path])
+  }, [path, retry])
 
-  async function save(event: FormEvent) {
+  async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!firstName.trim()) { setError('名字不能为空'); return }
+    if (!profile || !editing || saving) return
+    const data = new FormData(event.currentTarget)
+    const read = (name: string) => String(data.get(name) ?? '')
+    const values = editing === 'rename' ? { first_name: read('first_name').trim(), last_name: read('last_name').trim() }
+      : editing === 'username' ? { username: read('username').trim().replace(/^@+/, '') } : { bio: read('bio') }
+    if (editing === 'rename' && !values.first_name) { setError('名字不能为空'); return }
     setSaving(true)
     setError('')
     try {
-      const fn = firstName.trim()
-      const ln = lastName.trim()
-      const un = username.trim().replace(/^@+/, '')
-      if (!initial || fn !== initial.first_name || ln !== initial.last_name) {
-        await post(`${path}/actions/rename`, { values: { first_name: fn, last_name: ln } })
-      }
-      if (!initial || un !== initial.username) {
-        await post(`${path}/actions/username`, { values: { username: un } })
-      }
-      if (!initial || bio !== initial.bio) {
-        await post(`${path}/actions/bio`, { values: { bio } })
-      }
+      await post(`${path}/actions/${editing}`, { values })
+      setProfile({ ...profile, ...values })
+      setEditing(null)
       notify('个人资料已保存')
-      onClose()
-    } catch (failure) {
-      setError(errorText(failure))
-    } finally {
-      setSaving(false)
-    }
+    } catch (failure) { setError(errorText(failure)) }
+    finally { setSaving(false) }
   }
 
-  return (
-    <Modal title="个人资料" onClose={onClose}>
-      {loading ? <p className="muted">正在读取个人资料…</p> : (
-        <form className="form" onSubmit={save}>
-          <div className="native-member-banner">
-            <ChatAvatar path={path} name={firstName || accountName} fileId={initial?.photo_file_id} size="md" />
-            <div>
-              <strong>{[firstName, lastName].filter(Boolean).join(' ') || accountName}</strong>
-              <small>
-                {[username ? `@${username.replace(/^@+/, '')}` : '', initial?.phone_number ? `+${initial.phone_number.replace(/^\+/, '')}` : ''].filter(Boolean).join(' · ') || 'Telegram 个人账号'}
-              </small>
-            </div>
-          </div>
-          <div className="paired-fields">
-            <label>名字<input value={firstName} maxLength={64} required disabled={saving} onChange={(event) => setFirstName(event.target.value)} /></label>
-            <label>姓氏（可选）<input value={lastName} maxLength={64} disabled={saving} onChange={(event) => setLastName(event.target.value)} /></label>
-          </div>
-          <label>
-            用户名（不含 @）
-            <input value={username} maxLength={32} placeholder="例如 telegram_user" disabled={saving}
-              onChange={(event) => setUsername(event.target.value)} />
-          </label>
-          <label>
-            个人简介
-            <textarea rows={3} maxLength={140} value={bio} placeholder="介绍自己…" disabled={saving}
-              onChange={(event) => setBio(event.target.value)} />
-          </label>
+  if (!profile) return error ? <div className="form">
+    <Err message={error} />
+    <button className="button secondary" onClick={() => setRetry((value) => value + 1)}>重新加载</button>
+  </div> : <p className="muted" role="status">正在读取个人资料…</p>
+
+  const name = [profile.first_name, profile.last_name].filter(Boolean).join(' ') || accountName
+  const details = { rename: name, username: profile.username ? `@${profile.username}` : '设置用户名', bio: profile.bio || '添加个人简介' }
+  return <div className="account-profile">
+    <div className="telegram-identity">
+      <ChatAvatar path={path} name={name} fileId={profile.photo_file_id} size="lg" />
+      <h3>{name}</h3>
+      {profile.phone_number ? <span>+{profile.phone_number.replace(/^\+/, '')}</span> : null}
+      {profile.username ? <span>@{profile.username}</span> : null}
+    </div>
+    <div className="profile-fields">
+      {profileFields.map(({ id, label, icon: Icon }) => editing === id ? (
+        <form key={id} className="form" onSubmit={save}>
+          {id === 'rename' ? <div className="paired-fields">
+            <label>名字<input name="first_name" maxLength={64} required autoFocus defaultValue={profile.first_name} disabled={saving} /></label>
+            <label>姓氏（可选）<input name="last_name" maxLength={64} defaultValue={profile.last_name} disabled={saving} /></label>
+          </div> : id === 'username' ? <label>用户名
+            <input name="username" autoFocus defaultValue={profile.username} maxLength={32} placeholder="例如 telegram_user" disabled={saving} />
+          </label> : <label>个人简介
+            <textarea name="bio" autoFocus rows={3} maxLength={140} defaultValue={profile.bio} placeholder="介绍自己…" disabled={saving} />
+          </label>}
           <Err message={error} />
           <div className="modal-actions">
-            <button type="button" className="button secondary" disabled={saving} onClick={onClose}>取消</button>
-            <button type="submit" className="button primary" disabled={saving}>{saving ? '保存中…' : '保存资料'}</button>
+            <button type="button" className="button secondary compact" disabled={saving} onClick={() => { setError(''); setEditing(null) }}>取消</button>
+            <button className="button primary compact" disabled={saving}>{saving ? '保存中…' : '保存'}</button>
           </div>
         </form>
-      )}
-    </Modal>
-  )
+      ) : (
+        <button key={id} type="button" disabled={editing !== null} aria-label={`修改${id === 'bio' ? '简介' : label}`} onClick={() => setEditing(id)}>
+          <Icon size={20} /><span><small>{label}</small>{details[id]}</span><ChevronRight size={17} />
+        </button>
+      ))}
+    </div>
+  </div>
 }
 
 type ContactItem = {
@@ -138,7 +124,7 @@ type ContactItem = {
   is_bot: boolean
 }
 
-export function ContactsModal({
+export function ContactsPanel({
   path, onClose, onOpenChat, onImportVCard, notify,
 }: {
   path: string; onClose: () => void; onOpenChat: (chat: Chat) => void; onImportVCard: () => void; notify: Notify
@@ -219,6 +205,7 @@ export function ContactsModal({
       setAddFirstName('')
       setAddLastName('')
       setAddPhone('')
+      setSharePhone(false)
       setRevision((v) => v + 1)
       notify('已添加联系人')
     } catch (failure) {
@@ -229,7 +216,7 @@ export function ContactsModal({
   }
 
   return (
-    <Modal title="联系人" onClose={onClose} wide>
+    <>
       <div className="form">
         <div className="native-toolbar">
           <div className="search-field" style={{ flex: 1 }}>
@@ -239,8 +226,8 @@ export function ContactsModal({
           <button type="button" className="button primary compact" onClick={() => setAdding((v) => !v)}>
             <UserPlus size={15} />{adding ? '收起添加' : '添加联系人'}
           </button>
-          <button type="button" className="button secondary compact" onClick={() => { onClose(); onImportVCard() }}>
-            <Upload size={15} />导入 vCard
+          <button type="button" className="button secondary compact" onClick={onImportVCard}>
+            <Upload size={15} />导入联系人
           </button>
         </div>
 
@@ -309,17 +296,17 @@ export function ContactsModal({
             </div>
           )}
       </div>
-    </Modal>
+    </>
   )
 }
 
-type FolderItem = { id: number; name: { text: { text: string } } }
+export type FolderItem = { id: number; name: { text: { text: string } } }
 type FolderDetail = { name: { text: { text: string } }; include_groups?: boolean; include_channels?: boolean; included_chat_ids?: number[] }
 
-export function FoldersModal({
-  path, folders, onClose, onChanged, notify,
+export function FoldersPanel({
+  path, folders, onChanged, notify,
 }: {
-  path: string; folders: FolderItem[]; onClose: () => void; onChanged: () => void; notify: Notify
+  path: string; folders: FolderItem[]; onChanged: () => void; notify: Notify
 }) {
   const [list, setList] = useState<FolderItem[]>(folders)
   const [selectedId, setSelectedId] = useState<number | 'new'>(folders[0]?.id ?? 'new')
@@ -328,6 +315,7 @@ export function FoldersModal({
   const [includeChannels, setIncludeChannels] = useState(false)
   const [includedChats, setIncludedChats] = useState<Choice[]>([])
   const [loadingDetail, setLoadingDetail] = useState(false)
+  const [detailError, setDetailError] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -342,6 +330,7 @@ export function FoldersModal({
 
   useEffect(() => {
     setConfirmDelete(false)
+    setDetailError('')
     setError('')
     if (selectedId === 'new') {
       setName('')
@@ -365,8 +354,8 @@ export function FoldersModal({
       setName(detail.name?.text?.text ?? '')
       setIncludeGroups(Boolean(detail.include_groups))
       setIncludeChannels(Boolean(detail.include_channels))
-      setIncludedChats(ids.map((id) => byId.get(String(id)) ?? { value: String(id), label: `对话 ${id}`, detail: '' }))
-    }).catch((failure: unknown) => { if (!controller.signal.aborted) setError(errorText(failure)) })
+      setIncludedChats(ids.map((id) => byId.get(String(id)) ?? { value: String(id), label: '无法访问的对话', detail: '' }))
+    }).catch((failure: unknown) => { if (!controller.signal.aborted) setDetailError(errorText(failure)) })
       .finally(() => { if (!controller.signal.aborted) setLoadingDetail(false) })
     return () => controller.abort()
   }, [path, selectedId])
@@ -418,14 +407,14 @@ export function FoldersModal({
   }
 
   return (
-    <Modal title="聊天文件夹管理" onClose={onClose} wide>
+    <>
       <div className="native-split-layout">
         <div className="native-split-list">
-          <button type="button" className={`native-split-item${selectedId === 'new' ? ' active' : ''}`} onClick={() => setSelectedId('new')}>
+          <button type="button" disabled={busy} className={`native-split-item${selectedId === 'new' ? ' active' : ''}`} onClick={() => setSelectedId('new')}>
             <Plus size={15} /><span>新建文件夹</span>
           </button>
           {list.map((folder) => (
-            <button key={folder.id} type="button" className={`native-split-item${selectedId === folder.id ? ' active' : ''}`}
+            <button key={folder.id} type="button" disabled={busy} className={`native-split-item${selectedId === folder.id ? ' active' : ''}`}
               onClick={() => setSelectedId(folder.id)}>
               <Folder size={15} /><span>{folder.name.text.text}</span>
             </button>
@@ -433,7 +422,7 @@ export function FoldersModal({
         </div>
 
         <div className="native-split-detail">
-          {loadingDetail ? <p className="muted">正在读取文件夹配置…</p> : (
+          {loadingDetail ? <p className="muted">正在读取文件夹配置…</p> : detailError ? <Err message={detailError} /> : (
             <form className="form" onSubmit={save}>
               <h3>{selectedId === 'new' ? '新建聊天文件夹' : '编辑聊天文件夹'}</h3>
               <label>
@@ -470,18 +459,17 @@ export function FoldersModal({
                     <Trash2 size={14} />删除文件夹
                   </button>
                 ) : null}
-                <button type="button" className="button secondary" disabled={busy} onClick={onClose}>关闭</button>
                 <button type="submit" className="button primary" disabled={busy}>{busy ? '保存中…' : selectedId === 'new' ? '创建文件夹' : '保存修改'}</button>
               </div>
             </form>
           )}
         </div>
       </div>
-    </Modal>
+    </>
   )
 }
 
-export type PrivacyTab = 'privacy' | 'password' | 'blocked' | 'websites'
+export type PrivacyTab = 'privacy' | 'blocked' | 'websites'
 
 const PRIVACY_NAMES: Record<string, string> = {
   userPrivacySettingShowPhoneNumber: '手机号码',
@@ -507,44 +495,80 @@ type PrivacyRuleSummary = {
 }
 type PrivacySummary = {
   rules: PrivacyRuleSummary[]
-  password: { has_password: boolean; password_hint: string; has_recovery_email: boolean; email_pattern: string }
 }
 type BlockedUser = { user_id: number; name: string; username: string | null; photo_file_id: number | null }
 type ConnectedWebsite = {
   id: string; domain_name: string; browser: string; platform: string; ip_address: string; location: string; last_active_date: number
 }
 
-export function PrivacySecurityModal({
-  path, initialTab = 'privacy', onClose, notify,
-}: {
-  path: string; initialTab?: PrivacyTab; onClose: () => void; notify: Notify
+const exceptionFields = [
+  ['allowed_users', 'users', '始终允许的用户'],
+  ['allowed_groups', 'groups', '始终允许的群组'],
+  ['restricted_users', 'users', '绝不允许的用户'],
+  ['restricted_groups', 'groups', '绝不允许的群组'],
+] as const
+
+function PrivacyEditor({ path, rule, onSaved, onCancel }: {
+  path: string; rule: PrivacyRuleSummary; onSaved: () => void; onCancel: () => void
 }) {
-  const [tab, setTab] = useState<PrivacyTab>(initialTab)
+  const [level, setLevel] = useState(rule.level)
+  const [exceptions, setExceptions] = useState<Record<string, Choice[]> | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    void Promise.all(exceptionFields.map(async ([key, kind]) => {
+      const ids = rule[key] ?? []
+      if (!ids.length) return [key, []] as const
+      const { items } = await api<{ items: Choice[] }>(choiceEndpoint(path, kind, { selected: ids }), { signal })
+      const byId = new Map(items.map((item) => [item.value, item]))
+      // Keep existing exceptions even if Telegram cannot resolve a name.
+      return [key, ids.map((id) => byId.get(String(id)) ?? {
+        value: String(id), label: kind === 'users' ? '无法访问的用户' : '无法访问的群组', detail: '',
+      })] as const
+    })).then((entries) => { if (!signal.aborted) setExceptions(Object.fromEntries(entries)) })
+      .catch((failure) => { if (!signal.aborted) setError(errorText(failure)) })
+    return () => controller.abort()
+  }, [path, rule])
+
+  async function save() {
+    if (!exceptions || saving) return
+    setSaving(true)
+    setError('')
+    const lists = Object.fromEntries(exceptionFields.map(([key]) => [key, exceptions[key].map((item) => item.value).join(',')]))
+    try {
+      await post(`${path}/actions/set_privacy`, { values: { setting: rule.setting, level, ...lists }, confirmed: true })
+      onSaved()
+    } catch (failure) { setError(errorText(failure)) }
+    finally { setSaving(false) }
+  }
+
+  return <div className="privacy-exceptions-box form">
+    <div className="preset-pills" role="radiogroup" aria-label={PRIVACY_NAMES[rule.setting]}>
+      {PRIVACY_LEVELS.map((value) => <button key={value} type="button" role="radio" aria-checked={value === level}
+        className={`preset-pill${value === level ? ' active' : ''}`} disabled={saving} onClick={() => setLevel(value)}>{value}</button>)}
+    </div>
+    {exceptions ? exceptionFields.map(([key, kind, label]) => <EntityPicker key={key} path={path} kind={kind}
+      label={label} value={exceptions[key]} multiple disabled={saving} onChange={(items) => setExceptions({ ...exceptions, [key]: items })} />)
+      : !error ? <p className="muted">正在读取例外名单…</p> : null}
+    <Err message={error} />
+    <div className="modal-actions">
+      <button type="button" className="button secondary compact" disabled={saving} onClick={onCancel}>取消</button>
+      <button type="button" className="button primary compact" disabled={!exceptions || saving}
+        onClick={() => void save()}>{saving ? '保存中…' : '保存隐私设置'}</button>
+    </div>
+  </div>
+}
+
+export function PrivacySecurityPanel({
+  path, tab, notify,
+}: {
+  path: string; tab: PrivacyTab; notify: Notify
+}) {
   const [summary, setSummary] = useState<PrivacySummary | null>(null)
-  const [loadingSummary, setLoadingSummary] = useState(false)
-  const [savingRule, setSavingRule] = useState<string | null>(null)
-
-  const [oldPassword, setOldPassword] = useState('')
-  const [newPassword, setNewPassword] = useState('')
-  const [newHint, setNewHint] = useState('')
-  const [recoveryEmail, setRecoveryEmail] = useState('')
-  const [savingPassword, setSavingPassword] = useState(false)
-
+  const [loadingSummary, setLoadingSummary] = useState(true)
   const [expandedRule, setExpandedRule] = useState<string | null>(null)
-  const [exAllowedUsers, setExAllowedUsers] = useState<Choice[]>([])
-  const [exRestrictedUsers, setExRestrictedUsers] = useState<Choice[]>([])
-  const [exAllowedGroups, setExAllowedGroups] = useState<Choice[]>([])
-  const [exRestrictedGroups, setExRestrictedGroups] = useState<Choice[]>([])
-
-  const [recoverySection, setRecoverySection] = useState<'none' | 'email' | 'recover'>('none')
-  const [recPassword, setRecPassword] = useState('')
-  const [recNewEmail, setRecNewEmail] = useState('')
-  const [recCode, setRecCode] = useState('')
-  const [recReadEmail, setRecReadEmail] = useState('')
-  const [recoverCode, setRecoverCode] = useState('')
-  const [recoverNewPwd, setRecoverNewPwd] = useState('')
-  const [recoverNewHint, setRecoverNewHint] = useState('')
-  const [recoverVerified, setRecoverVerified] = useState(false)
 
   const [blocked, setBlocked] = useState<BlockedUser[]>([])
   const [loadingBlocked, setLoadingBlocked] = useState(false)
@@ -553,6 +577,7 @@ export function PrivacySecurityModal({
   const [websites, setWebsites] = useState<ConnectedWebsite[]>([])
   const [loadingWebsites, setLoadingWebsites] = useState(false)
 
+  const [disconnectTarget, setDisconnectTarget] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -587,170 +612,10 @@ export function PrivacySecurityModal({
 
   useEffect(() => {
     setError('')
-    if (tab === 'privacy' || tab === 'password') void loadSummary()
+    if (tab === 'privacy') void loadSummary()
     else if (tab === 'blocked') void loadBlocked()
     else if (tab === 'websites') void loadWebsites()
   }, [loadBlocked, loadSummary, loadWebsites, tab])
-
-  async function updatePrivacy(setting: string, level: string, extraValues?: Record<string, string>) {
-    setSavingRule(setting)
-    setError('')
-    try {
-      await post(`${path}/actions/set_privacy`, { values: { setting, level, ...(extraValues ?? {}) }, confirmed: true })
-      setSummary((old) => old ? {
-        ...old,
-        rules: old.rules.map((item) => item.setting === setting ? { ...item, level } : item),
-      } : old)
-      notify(`已更新「${PRIVACY_NAMES[setting] ?? setting}」隐私规则`)
-      if (extraValues) await loadSummary()
-    } catch (failure) {
-      setError(errorText(failure))
-    } finally {
-      setSavingRule(null)
-    }
-  }
-
-  async function toggleExceptions(rule: PrivacyRuleSummary) {
-    if (expandedRule === rule.setting) { setExpandedRule(null); return }
-    setExpandedRule(rule.setting)
-    setError('')
-    const loadChoices = async (kind: 'users' | 'groups', ids?: number[]) => {
-      if (!ids?.length) return [] as Choice[]
-      try {
-        const res = await api<{ items: Choice[] }>(choiceEndpoint(path, kind, { selected: ids }))
-        return res.items ?? []
-      } catch { return ids.map((id) => ({ value: String(id), label: `${kind === 'users' ? '用户' : '群组'} ${id}`, detail: '' })) }
-    }
-    const [au, ru, ag, rg] = await Promise.all([
-      loadChoices('users', rule.allowed_users),
-      loadChoices('users', rule.restricted_users),
-      loadChoices('groups', rule.allowed_groups),
-      loadChoices('groups', rule.restricted_groups),
-    ])
-    setExAllowedUsers(au)
-    setExRestrictedUsers(ru)
-    setExAllowedGroups(ag)
-    setExRestrictedGroups(rg)
-  }
-
-  async function saveExceptions(rule: PrivacyRuleSummary) {
-    await updatePrivacy(rule.setting, rule.level, {
-      allowed_users: exAllowedUsers.map((i) => i.value).join(','),
-      restricted_users: exRestrictedUsers.map((i) => i.value).join(','),
-      allowed_groups: exAllowedGroups.map((i) => i.value).join(','),
-      restricted_groups: exRestrictedGroups.map((i) => i.value).join(','),
-    })
-    setExpandedRule(null)
-  }
-
-  async function readRecoveryEmail() {
-    if (!recPassword) { setError('请输入当前两步验证密码以查看恢复邮箱'); return }
-    setBusy(true); setError('')
-    try {
-      const res = await post<{ recovery_email_address?: string }>(`${path}/actions/recovery_read`, { values: { password: recPassword } })
-      setRecReadEmail(res.recovery_email_address || '未设置')
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setBusy(false) }
-  }
-
-  async function changeRecoveryEmail(event: FormEvent) {
-    event.preventDefault()
-    if (!recPassword || !recNewEmail.trim()) { setError('请填写当前密码和新的恢复邮箱'); return }
-    setBusy(true); setError('')
-    try {
-      await post(`${path}/actions/recovery_email`, {
-        values: { password: recPassword, new_recovery_email_address: recNewEmail.trim() }, confirmed: true,
-      })
-      notify('已提交新恢复邮箱，请查收并输入邮箱验证码')
-      await loadSummary()
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setBusy(false) }
-  }
-
-  async function confirmRecoveryCode() {
-    if (!recCode.trim()) { setError('请输入邮箱验证码'); return }
-    setBusy(true); setError('')
-    try {
-      await post(`${path}/actions/recovery_confirm`, { values: { code: recCode.trim() } })
-      setRecCode('')
-      notify('恢复邮箱已验证')
-      await loadSummary()
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setBusy(false) }
-  }
-
-  async function resendRecoveryCode() {
-    setBusy(true); setError('')
-    try {
-      await post(`${path}/actions/recovery_resend`, { values: {} })
-      notify('已重发恢复邮箱验证码')
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setBusy(false) }
-  }
-
-  async function requestPasswordRecover() {
-    setBusy(true); setError('')
-    try {
-      await post(`${path}/actions/recover_request`, { values: {}, confirmed: true })
-      notify('已向恢复邮箱发送两步验证找回验证码')
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setBusy(false) }
-  }
-
-  async function verifyPasswordRecover() {
-    if (!recoverCode.trim()) { setError('请输入恢复验证码'); return }
-    setBusy(true); setError('')
-    try {
-      await post(`${path}/actions/recover_verify`, { values: { recovery_code: recoverCode.trim() } })
-      setRecoverVerified(true)
-      notify('验证码核对通过，请设置新密码')
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setBusy(false) }
-  }
-
-  async function completePasswordRecover(event: FormEvent) {
-    event.preventDefault()
-    if (!recoverCode.trim() || !recoverNewPwd) { setError('请填写验证码与新密码'); return }
-    setBusy(true); setError('')
-    try {
-      await post(`${path}/actions/recover_password`, {
-        values: { recovery_code: recoverCode.trim(), new_password: recoverNewPwd, new_hint: recoverNewHint.trim() },
-        confirmed: true,
-      })
-      setRecoverCode(''); setRecoverNewPwd(''); setRecoverNewHint(''); setRecoverVerified(false); setRecoverySection('none')
-      notify('两步验证密码已通过恢复码重置')
-      await loadSummary()
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setBusy(false) }
-  }
-
-  async function savePassword(event: FormEvent) {
-    event.preventDefault()
-    if (!newPassword) { setError('请输入新的两步验证密码'); return }
-    setSavingPassword(true)
-    setError('')
-    try {
-      await post(`${path}/actions/password`, {
-        values: {
-          old_password: oldPassword,
-          new_password: newPassword,
-          new_hint: newHint.trim(),
-          new_recovery_email_address: recoveryEmail.trim(),
-        },
-        confirmed: true,
-      })
-      setOldPassword('')
-      setNewPassword('')
-      setNewHint('')
-      setRecoveryEmail('')
-      notify('两步验证密码已更新')
-      await loadSummary()
-    } catch (failure) {
-      setError(errorText(failure))
-    } finally {
-      setSavingPassword(false)
-    }
-  }
 
   async function unblockUser(user: BlockedUser) {
     setBusy(true)
@@ -782,28 +647,14 @@ export function PrivacySecurityModal({
     try {
       await post(`${path}/actions/disconnect_website`, { values: { website_id: site.id }, confirmed: true })
       setWebsites((old) => old.filter((item) => item.id !== site.id))
+      setDisconnectTarget(null)
       notify(`已解除 ${site.domain_name} 的授权`)
     } catch (failure) { setError(errorText(failure)) }
     finally { setBusy(false) }
   }
 
   return (
-    <Modal title="隐私与安全" onClose={onClose} wide>
-      <div className="native-tabs" role="tablist" aria-label="隐私与安全分类">
-        <button type="button" role="tab" aria-selected={tab === 'privacy'} className={`native-tab${tab === 'privacy' ? ' active' : ''}`} onClick={() => setTab('privacy')}>
-          <Shield size={15} />隐私权限
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'password'} className={`native-tab${tab === 'password' ? ' active' : ''}`} onClick={() => setTab('password')}>
-          <KeyRound size={15} />两步验证
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'blocked'} className={`native-tab${tab === 'blocked' ? ' active' : ''}`} onClick={() => setTab('blocked')}>
-          <Ban size={15} />黑名单
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'websites'} className={`native-tab${tab === 'websites' ? ' active' : ''}`} onClick={() => setTab('websites')}>
-          <Globe size={15} />已授权网站
-        </button>
-      </div>
-
+    <>
       <Err message={error} />
 
       {tab === 'privacy' ? (
@@ -815,121 +666,22 @@ export function PrivacySecurityModal({
               const isExpanded = expandedRule === rule.setting
               return (
                 <div key={rule.setting} className="native-privacy-card">
-                  <div className="native-privacy-row">
-                    <span className="native-privacy-name">{PRIVACY_NAMES[rule.setting] ?? rule.setting}</span>
-                    <div className="preset-pills" role="radiogroup" aria-label={PRIVACY_NAMES[rule.setting] ?? rule.setting}>
-                      {PRIVACY_LEVELS.map((level) => (
-                        <button key={level} type="button" role="radio" aria-checked={rule.level === level}
-                          className={`preset-pill compact-pill${rule.level === level ? ' active' : ''}`}
-                          disabled={savingRule === rule.setting}
-                          onClick={() => { if (rule.level !== level) void updatePrivacy(rule.setting, level) }}>
-                          {level}
-                        </button>
-                      ))}
-                      <button type="button" className={`preset-pill compact-pill${isExpanded || exCount ? ' active' : ''}`}
-                        aria-expanded={isExpanded} onClick={() => void toggleExceptions(rule)}>
-                        {exCount ? `例外 (${exCount})` : '例外'}
-                      </button>
-                    </div>
-                  </div>
-                  {isExpanded ? (
-                    <div className="privacy-exceptions-box form">
-                      <EntityPicker path={path} kind="users" label="始终允许的用户" value={exAllowedUsers} multiple disabled={savingRule === rule.setting} onChange={setExAllowedUsers} />
-                      <EntityPicker path={path} kind="groups" label="始终允许的群组" value={exAllowedGroups} multiple disabled={savingRule === rule.setting} onChange={setExAllowedGroups} />
-                      <EntityPicker path={path} kind="users" label="绝不允许的用户" value={exRestrictedUsers} multiple disabled={savingRule === rule.setting} onChange={setExRestrictedUsers} />
-                      <EntityPicker path={path} kind="groups" label="绝不允许的群组" value={exRestrictedGroups} multiple disabled={savingRule === rule.setting} onChange={setExRestrictedGroups} />
-                      <div className="modal-actions">
-                        <button type="button" className="button secondary compact" onClick={() => setExpandedRule(null)}>收起</button>
-                        <button type="button" className="button primary compact" disabled={savingRule === rule.setting}
-                          onClick={() => void saveExceptions(rule)}>保存例外名单</button>
-                      </div>
-                    </div>
-                  ) : null}
+                  <button type="button" className="native-privacy-row" aria-expanded={isExpanded}
+                    onClick={() => setExpandedRule(isExpanded ? null : rule.setting)}>
+                    <span className="native-privacy-name">{PRIVACY_NAMES[rule.setting]}</span>
+                    <span>{rule.level}{exCount ? ` · ${exCount} 个例外` : ''}<ChevronRight size={16} /></span>
+                  </button>
+                  {isExpanded ? <PrivacyEditor path={path} rule={rule} onCancel={() => setExpandedRule(null)}
+                    onSaved={() => {
+                      setExpandedRule(null)
+                      notify(`已更新「${PRIVACY_NAMES[rule.setting]}」隐私规则`)
+                      void loadSummary()
+                    }} /> : null}
                 </div>
               )
             })}
           </div>
         )
-      ) : tab === 'password' ? (
-        <div className="form">
-          <div className="native-subcard">
-            <div className="native-status-row">
-              <strong>两步验证状态</strong>
-              <span className={`member-role-badge${summary?.password.has_password ? ' admin' : ''}`}>
-                {summary?.password.has_password ? '已开启' : '未开启'}
-              </span>
-            </div>
-            {summary?.password.password_hint ? <p className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>当前提示：{summary.password.password_hint}</p> : null}
-            {summary?.password.email_pattern ? <p className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>恢复邮箱：{summary.password.email_pattern}</p> : null}
-            <div className="preset-pills" style={{ marginTop: 10 }}>
-              <button type="button" className={`preset-pill compact-pill${recoverySection === 'email' ? ' active' : ''}`}
-                onClick={() => setRecoverySection((v) => v === 'email' ? 'none' : 'email')}>管理恢复邮箱</button>
-              <button type="button" className={`preset-pill compact-pill${recoverySection === 'recover' ? ' active' : ''}`}
-                onClick={() => setRecoverySection((v) => v === 'recover' ? 'none' : 'recover')}>通过恢复邮箱找回密码</button>
-            </div>
-          </div>
-
-          {recoverySection === 'email' ? (
-            <div className="native-subcard form">
-              <strong>恢复邮箱管理</strong>
-              <label>当前两步验证密码<input type="password" value={recPassword} autoComplete="current-password" disabled={busy}
-                onChange={(event) => setRecPassword(event.target.value)} /></label>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                <button type="button" className="button secondary compact" disabled={busy} onClick={() => void readRecoveryEmail()}>查看当前恢复邮箱</button>
-                {recReadEmail ? <small className="muted">当前邮箱：{recReadEmail}</small> : null}
-              </div>
-              <form className="native-inline-create" onSubmit={(event) => void changeRecoveryEmail(event)}>
-                <input type="email" value={recNewEmail} placeholder="输入新的恢复邮箱…" disabled={busy}
-                  onChange={(event) => setRecNewEmail(event.target.value)} />
-                <button type="submit" className="button primary compact" disabled={busy}>更改邮箱</button>
-              </form>
-              <div className="native-inline-create">
-                <input value={recCode} placeholder="输入恢复邮箱验证码…" disabled={busy} onChange={(event) => setRecCode(event.target.value)} />
-                <button type="button" className="button secondary compact" disabled={busy} onClick={() => void confirmRecoveryCode()}>验证邮箱</button>
-                <button type="button" className="button secondary compact" disabled={busy} onClick={() => void resendRecoveryCode()}>重发验证码</button>
-              </div>
-            </div>
-          ) : recoverySection === 'recover' ? (
-            <form className="native-subcard form" onSubmit={(event) => void completePasswordRecover(event)}>
-              <strong>密码找回向导</strong>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <button type="button" className="button secondary compact" disabled={busy} onClick={() => void requestPasswordRecover()}>1. 发送恢复验证码到邮箱</button>
-              </div>
-              <div className="native-inline-create">
-                <input value={recoverCode} placeholder="2. 输入邮箱收到的恢复验证码…" disabled={busy}
-                  onChange={(event) => setRecoverCode(event.target.value)} />
-                <button type="button" className="button secondary compact" disabled={busy} onClick={() => void verifyPasswordRecover()}>核对验证码</button>
-              </div>
-              {recoverVerified ? <p className="muted" style={{ fontSize: 12, color: 'var(--green)' }}>验证码已核对通过。</p> : null}
-              <div className="paired-fields">
-                <label>3. 新密码<input type="password" value={recoverNewPwd} autoComplete="new-password" disabled={busy}
-                  onChange={(event) => setRecoverNewPwd(event.target.value)} /></label>
-                <label>新提示（可选）<input value={recoverNewHint} disabled={busy} onChange={(event) => setRecoverNewHint(event.target.value)} /></label>
-              </div>
-              <div className="modal-actions">
-                <button type="submit" className="button primary compact" disabled={busy}>重置两步验证密码</button>
-              </div>
-            </form>
-          ) : null}
-
-          <form className="form" onSubmit={savePassword}>
-            {summary?.password.has_password ? (
-              <label>当前两步验证密码<input type="password" value={oldPassword} autoComplete="current-password" disabled={savingPassword}
-                onChange={(event) => setOldPassword(event.target.value)} /></label>
-            ) : null}
-            <label>新密码<input type="password" value={newPassword} required autoComplete="new-password" disabled={savingPassword}
-              onChange={(event) => setNewPassword(event.target.value)} /></label>
-            <div className="paired-fields">
-              <label>密码提示（可选）<input value={newHint} disabled={savingPassword} onChange={(event) => setNewHint(event.target.value)} /></label>
-              <label>恢复邮箱（可选）<input type="email" value={recoveryEmail} disabled={savingPassword} onChange={(event) => setRecoveryEmail(event.target.value)} /></label>
-            </div>
-            <div className="modal-actions">
-              <button type="submit" className="button primary" disabled={savingPassword}>
-                {savingPassword ? '保存中…' : summary?.password.has_password ? '更新两步验证密码' : '开启两步验证'}
-              </button>
-            </div>
-          </form>
-        </div>
       ) : tab === 'blocked' ? (
         <div className="form">
           <div className="native-inline-create" style={{ alignItems: 'flex-end' }}>
@@ -972,145 +724,18 @@ export function PrivacySecurityModal({
                       <strong>{site.domain_name}</strong>
                       <small>{[site.browser, site.platform, site.location || site.ip_address, site.last_active_date ? dateLabel(site.last_active_date) : ''].filter(Boolean).join(' · ')}</small>
                     </div>
-                    <button type="button" className="button text-danger compact" disabled={busy} onClick={() => void disconnectSite(site)}>
+                    {disconnectTarget === site.id ? <>
+                      <button type="button" className="button danger compact" disabled={busy} onClick={() => void disconnectSite(site)}>确认断开</button>
+                      <button type="button" className="button secondary compact" disabled={busy} onClick={() => setDisconnectTarget(null)}>取消</button>
+                    </> : <button type="button" className="button text-danger compact" disabled={busy} onClick={() => setDisconnectTarget(site.id)}>
                       断开授权
-                    </button>
+                    </button>}
                   </div>
                 ))}
               </div>
             )}
         </div>
       )}
-    </Modal>
-  )
-}
-
-export function DevicesModal({
-  path, onClose, notify,
-}: {
-  path: string; onClose: () => void; notify: Notify
-}) {
-  const [terminateTarget, setTerminateTarget] = useState<Choice | null>(null)
-  const [confirmOthers, setConfirmOthers] = useState(false)
-  const [refreshKey, setRefreshKey] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  async function terminateOne() {
-    if (!terminateTarget) return
-    setBusy(true)
-    setError('')
-    try {
-      await post(`${path}/actions/terminate`, { values: { session_id: terminateTarget.value }, confirmed: true })
-      notify(`已结束设备「${terminateTarget.label}」会话`)
-      setTerminateTarget(null)
-      setRefreshKey((v) => v + 1)
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setBusy(false) }
-  }
-
-  async function terminateOthers() {
-    setBusy(true)
-    setError('')
-    try {
-      await post(`${path}/actions/terminate_others`, { values: {}, confirmed: true })
-      notify('已结束其他所有设备会话')
-      setConfirmOthers(false)
-      setRefreshKey((v) => v + 1)
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setBusy(false) }
-  }
-
-  async function confirmDevice(choice: Choice) {
-    setBusy(true)
-    setError('')
-    try {
-      await post(`${path}/actions/confirm_session`, { values: { session_id: choice.value }, confirmed: true })
-      notify(`已确认登录设备「${choice.label}」`)
-      setRefreshKey((v) => v + 1)
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setBusy(false) }
-  }
-
-  return (
-    <Modal title="登录设备" onClose={onClose} wide>
-      <div className="form">
-        <Err message={error} />
-        {terminateTarget ? (
-          <div className="info-member-confirm">
-            <span>确认下线设备「<strong>{terminateTarget.label}</strong>」？</span>
-            <div>
-              <button type="button" className="button danger compact" disabled={busy} onClick={() => void terminateOne()}>确认下线</button>
-              <button type="button" className="button secondary compact" disabled={busy} onClick={() => setTerminateTarget(null)}>取消</button>
-            </div>
-          </div>
-        ) : null}
-        {confirmOthers ? (
-          <div className="info-member-confirm">
-            <span>确认下线除当前面板外的所有其他登录设备？</span>
-            <div>
-              <button type="button" className="button danger compact" disabled={busy} onClick={() => void terminateOthers()}>确认全部下线</button>
-              <button type="button" className="button secondary compact" disabled={busy} onClick={() => setConfirmOthers(false)}>取消</button>
-            </div>
-          </div>
-        ) : null}
-        <LoginDevices key={`${path}:${refreshKey}`} path={path}
-          onConfirm={(choice) => void confirmDevice(choice)}
-          onTerminate={(choice) => { setConfirmOthers(false); setTerminateTarget(choice) }} />
-        <div className="modal-actions">
-          {!confirmOthers ? (
-            <button type="button" className="button text-danger" style={{ marginRight: 'auto' }} disabled={busy}
-              onClick={() => { setTerminateTarget(null); setConfirmOthers(true) }}>
-              结束其他所有设备会话
-            </button>
-          ) : null}
-          <button type="button" className="button secondary" onClick={onClose}>关闭</button>
-        </div>
-      </div>
-    </Modal>
-  )
-}
-
-export function ContactImportModal({
-  path, onClose, notify,
-}: {
-  path: string; onClose: () => void; notify: Notify
-}) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [matchedCount, setMatchedCount] = useState<number | null>(null)
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const fields = new FormData(event.currentTarget)
-    const entries = String(fields.get('entries') ?? '').trim()
-    if (!entries) { setError('请先选择 vCard 文件或填写手机号与姓名'); return }
-    setBusy(true)
-    setError('')
-    setMatchedCount(null)
-    try {
-      const res = await post<{ user_ids?: number[] }>(`${path}/actions/contact_import`, {
-        values: { entries }, confirmed: true,
-      })
-      const count = (res.user_ids ?? []).filter(Boolean).length
-      setMatchedCount(count)
-      notify(`联系人导入完成，匹配 ${count} 位 Telegram 用户`)
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setBusy(false) }
-  }
-
-  return (
-    <Modal title="批量导入联系人（vCard）" onClose={onClose}>
-      <form className="form" onSubmit={submit}>
-        <ContactImport />
-        <label className="check-line"><input type="checkbox" name="confirm" required />确认将以上联系人导入当前 Telegram 账号</label>
-        <Err message={error} />
-        {matchedCount !== null ? <div className="result">导入完成：已匹配 {matchedCount} 位 Telegram 联系人</div> : null}
-        <div className="modal-actions">
-          <button type="button" className="button secondary" disabled={busy} onClick={onClose}>关闭</button>
-          <button type="submit" className="button primary" disabled={busy}>{busy ? '导入中…' : '开始导入'}</button>
-        </div>
-      </form>
-    </Modal>
+    </>
   )
 }

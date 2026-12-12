@@ -1,10 +1,9 @@
 import { Fragment, useCallback, useDeferredValue, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { Archive, ArrowDown, ArrowLeft, ArrowUpRight, Bell, BellOff, ChartNoAxesColumn, Clock3, Ellipsis, Folder, Globe2, ImagePlus, ListChecks, Maximize, Menu, MessageCircle, Minimize, PanelRight, Paperclip, Plus, Search, Send, Settings2, Smile, SquarePen, Terminal, UserPlus, X } from 'lucide-react'
-import { api, errorText, patch, post, type Account, type Chat, type ChatInfo, type Content, type FormattedText, type InvoiceSource, type Message, type Notify, type Photo, type SenderInfo, type SponsoredMessage, type TdFile, type WebPage, type Workspace } from './api'
-import { ContactImportModal, ContactsModal, DevicesModal, FoldersModal, PrivacySecurityModal, ProfileModal } from './AccountManageModals'
+import { Archive, ArrowDown, ArrowLeft, ArrowUpRight, Bell, BellOff, ChartNoAxesColumn, Clock3, Ellipsis, Folder, Globe2, ImagePlus, ListChecks, Maximize, Menu, MessageCircle, Minimize, PanelRight, Paperclip, Plus, RefreshCw, Search, Send, Settings2, Smile, SquarePen, Terminal, UserPlus, X } from 'lucide-react'
+import { api, errorText, patch, post, type Account, type Chat, type ChatInfo, type Content, type Egress, type FormattedText, type InvoiceSource, type Message, type Notify, type Photo, type SenderInfo, type SponsoredMessage, type TdFile, type WebPage, type Workspace } from './api'
+import { AccountTools, type AccountPage } from './AccountTools'
 import { ChatInfoSidebar } from './ChatInfoSidebar'
-import { NewChannelModal, NewGroupModal, StartChatModal } from './CreateChatModals'
-import { AccountTools, BrowserWindow, InvoiceWindow, MiniAppForm, PollForm, StoryForm } from './ChatTools'
+import { ChatTools, BrowserWindow, InvoiceWindow, MiniAppForm, PollForm, StoryForm } from './ChatTools'
 import { canEditCaption, contentText, MessageBubble, RichText, SponsoredCard } from './ChatMessage'
 import { CloudDraft, draftPath, findDraft, useCloudDraft } from './CloudDraft'
 import { ConnectionLog } from './ConnectionLog'
@@ -15,9 +14,8 @@ import { MessageInfo } from './MessageTools'
 import { ImageCrop, uploadAttachment, VoiceButton } from './MediaTools'
 import { StoryLibrary } from './StoryLibrary'
 import { StickerPicker } from './StickerPicker'
-import { PurchaseWindow } from './PurchaseWindow'
 import { isSoundAllowed, playMessageSound } from './sound'
-import { TelegramDrawer, type AccountPanelKind } from './TelegramDrawer'
+import { TelegramDrawer } from './TelegramDrawer'
 import { TelegramLogin } from './TelegramLogin'
 import { Avatar, browserLink, ChatAvatar, dateLabel, Empty, Err, ExitValue, messageDayKey, messageDayLabel, Modal, openContextMenu, StatusPill } from './ui'
 
@@ -111,6 +109,8 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
 }) {
   const path = `/accounts/${account.id}`
   const [state, setState] = useState<Account>(account)
+  const [checkingExit, setCheckingExit] = useState(false)
+  const [failedObservation, setFailedObservation] = useState<number | null>()
   const [connecting, setConnecting] = useState(false)
   const [changingDiagnostics, setChangingDiagnostics] = useState(false)
   const [connectError, setConnectError] = useState('')
@@ -149,9 +149,9 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const [clipStart, setClipStart] = useState('')
   const [clipEnd, setClipEnd] = useState('')
   const [media, setMedia] = useState<MediaType>('document')
-  const [action, setAction] = useState<'account' | 'chat' | null>(null)
+  const [chatTools, setChatTools] = useState(false)
   const [initialAction, setInitialAction] = useState<string>()
-  const [accountPanel, setAccountPanel] = useState<AccountPanelKind | 'vcard_import' | null>(null)
+  const [accountPanel, setAccountPanel] = useState<AccountPage | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [web, setWeb] = useState<WebPage | null>(null)
   const [invoice, setInvoice] = useState<InvoiceSource | null>(null)
@@ -159,7 +159,6 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const [story, setStory] = useState(false)
   const [storyLibrary, setStoryLibrary] = useState<{ label: string; id?: number } | null>(null)
   const [stickerPicker, setStickerPicker] = useState(false)
-  const [purchase, setPurchase] = useState(false)
   const [poll, setPoll] = useState(false)
   const [extra, setExtra] = useState(false)
   const [reactionPicker, setReactionPicker] = useState<Message | null>(null)
@@ -962,9 +961,37 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   }
   function logoutSession() {
     void post<Account>(`${path}/auth`, { step: 'logout' })
-      .then((value) => { setState(value); setAction(null); setDrawerOpen(false) })
+      .then((value) => { setState(value); setAccountPanel(null); setDrawerOpen(false) })
       .catch((error: unknown) => notify(errorText(error), 'error'))
   }
+  async function checkExit() {
+    setCheckingExit(true)
+    try {
+      const egress = await post<Egress>(`${path}/route`)
+      setState((prior) => (prior.egress?.checked_at ?? 0) > (egress.checked_at ?? 0) ? prior : { ...prior, egress })
+      setFailedObservation(undefined)
+      notify('出口 IP 已更新')
+    } catch (error) {
+      setFailedObservation(state.egress?.checked_at ?? null)
+      notify(errorText(error), 'error')
+    }
+    finally { setCheckingExit(false) }
+  }
+  const bound = Boolean(account.gateway_id || account.proxy_node_id)
+  const lastExit = state.egress
+  const checkFailed = bound && !checkingExit && failedObservation === (lastExit?.checked_at ?? null)
+  const observation = lastExit?.checked_at ? `上次检测 · ${dateLabel(lastExit.checked_at)}` : '上次检测'
+  const exitReadout = <>
+    <div className="chat-exit-data">
+      <small role="status">
+        {checkFailed ? <span className="negative">检测失败　</span> : null}
+        {!bound ? '未绑定出口' : lastExit?.ip ? observation : checkingExit ? '正在检测出口…' : '出口 IP 尚未检测'}
+      </small>
+      {bound && lastExit?.ip ? <ExitValue route={lastExit} /> : null}
+    </div>
+    {bound ? <button type="button" className="icon-button" title="检测当前出口" aria-label="检测当前出口"
+      disabled={checkingExit} onClick={() => void checkExit()}><RefreshCw size={16} className={checkingExit ? 'spin' : undefined} /></button> : null}
+  </>
   const flooded = (state.flood_until ?? 0) > Date.now() / 1000
   const fullscreenLabel = fullscreen ? '退出全屏' : '全屏对话'
   const fullscreenControl = <button type="button" className="icon-button" title={fullscreenLabel}
@@ -1041,10 +1068,8 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
             onAction={(next, position) => void runConversationAction(item, next, position)} />)}
           {!globalResults && !chats.length ? <p className="list-caption muted">{archived ? '暂无归档对话' : '暂无匹配的对话'}</p> : null}
           {!globalResults && !query && chats.length >= limit && limit < 100 ? <button className="button secondary compact list-more" onClick={() => setLimit((old) => old + 25)}>加载更多对话</button> : null}</div>
-          {state.egress?.ip ? <div className="chat-list-foot">
-            <ExitValue route={state.egress} />
-          </div> : null}
-        </> : state.egress?.ip ? <div className="chat-list-foot"><ExitValue route={state.egress} /></div> : null}
+        </> : null}
+        <div className="chat-list-foot">{exitReadout}</div>
       </aside>
       <div className="chat-main">
         {!connected ? <TelegramLogin account={{ ...state, gateway_id: account.gateway_id, proxy_node_id: account.proxy_node_id }} path={path} connecting={connecting} error={connectError} onConnect={connect}
@@ -1080,11 +1105,12 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
                 {chat.type['@type'] !== 'chatTypeSecretChat' ? <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); setStoryLibrary({ label: chat.title, id: chat.id }) }}>
                   <ImagePlus size={15} />查看对话故事
                 </button> : null}
-                <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); setInitialAction(undefined); setAction('chat') }}>
+                <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); setInitialAction(undefined); setChatTools(true) }}>
                   <Settings2 size={15} />全部管理工具
                 </button>
               </div>
             </div></div>
+          <div className="chat-mobile-exit">{exitReadout}</div>
           {topics ? <div className="chat-search"><select aria-label="切换话题" value={topicId ?? ''} onChange={(event) => {
             const next = Number(event.target.value) || null
             if (next === topicId) return
@@ -1323,7 +1349,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       {infoOpen && chat ? <ChatInfoSidebar path={path} chat={chat} info={chatInfo} loading={loadingInfo} muting={mutingChat}
         onClose={toggleInfoSidebar}
         onToggleMute={(muted) => void toggleChatMute(chat.id, muted)}
-        onOpenAction={(actionId) => { setInitialAction(actionId); setAction('chat') }}
+        onOpenAction={(actionId) => { setInitialAction(actionId); setChatTools(true) }}
         onScheduled={() => setScheduledChat(chat)}
         onJumpToMessage={(message) => jumpToPin(message)}
         onStory={() => setStoryLibrary({ label: chat.title, id: chat.id })}
@@ -1373,12 +1399,10 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
         onClose={() => setDrawerOpen(false)}
         onSelectAccount={onSelect}
         onSavedMessages={() => void openSavedMessages()}
-        onOpenPanel={(panel) => setAccountPanel(panel)}
-        onOpenAction={(actionId) => { setInitialAction(actionId); setAction('account') }}
+        onOpenPanel={setAccountPanel}
         onStoryLibrary={() => setStoryLibrary({ label: account.name })}
         onStory={() => setStory(true)}
         onMini={() => setMini(true)}
-        onPurchase={() => setPurchase(true)}
         onAccountSettings={onAccountSettings}
         onToggleDiagnostics={() => void toggleDiagnostics()}
         onLogout={logoutSession} /> : null}
@@ -1398,36 +1422,27 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       </form>
     </Modal> : null}
     {scheduledChat ? <ScheduledMessages path={path} chat={scheduledChat} onClose={() => setScheduledChat(null)} /> : null}
-    {accountPanel === 'profile' ? <ProfileModal path={path} accountName={account.name} onClose={() => setAccountPanel(null)} notify={notify} /> : null}
-    {accountPanel === 'contacts' ? <ContactsModal path={path} onClose={() => setAccountPanel(null)}
-      onOpenChat={(next) => { setChats((old) => [next, ...old.filter((item) => item.id !== next.id)]); selectChat(next) }}
-      onImportVCard={() => setAccountPanel('vcard_import')} notify={notify} /> : null}
-    {accountPanel === 'vcard_import' ? <ContactImportModal path={path} onClose={() => setAccountPanel(null)} notify={notify} /> : null}
-    {accountPanel === 'folders' ? <FoldersModal path={path} folders={folders} onClose={() => setAccountPanel(null)}
-      onChanged={() => void loadFolders()} notify={notify} /> : null}
-    {accountPanel === 'devices' ? <DevicesModal path={path} onClose={() => setAccountPanel(null)} notify={notify} /> : null}
-    {accountPanel === 'privacy' || accountPanel === 'password' || accountPanel === 'blocked' || accountPanel === 'websites'
-      ? <PrivacySecurityModal path={path} initialTab={accountPanel} onClose={() => setAccountPanel(null)} notify={notify} /> : null}
-    {accountPanel === 'new_group' ? <NewGroupModal path={path} onClose={() => setAccountPanel(null)}
-      onCreated={(next) => { setChats((old) => [next, ...old.filter((item) => item.id !== next.id)]); selectChat(next) }} notify={notify} /> : null}
-    {accountPanel === 'new_channel' ? <NewChannelModal path={path} onClose={() => setAccountPanel(null)}
-      onCreated={(next) => { setChats((old) => [next, ...old.filter((item) => item.id !== next.id)]); selectChat(next) }} notify={notify} /> : null}
-    {accountPanel === 'new_direct' || accountPanel === 'new_secret' || accountPanel === 'public_chat' || accountPanel === 'join_invite'
-      ? <StartChatModal path={path}
-          initialTab={accountPanel === 'new_secret' ? 'secret' : accountPanel === 'public_chat' ? 'public' : accountPanel === 'join_invite' ? 'invite' : 'direct'}
-          onClose={() => setAccountPanel(null)}
-          onOpenChat={(next) => { setChats((old) => [next, ...old.filter((item) => item.id !== next.id)]); selectChat(next) }} notify={notify} /> : null}
-    {action ? <AccountTools path={path} scope={action} chatId={chatId ?? null} topic={topicId} initialAction={initialAction}
-      onClose={() => setAction(null)} onChat={(next) => { setAction(null); setChats((old) => [next, ...old.filter((item) => item.id !== next.id)]); selectChat(next) }}
-      onScheduled={chat ? () => { setAction(null); setScheduledChat(chat) } : undefined}
-      onMini={() => { setAction(null); setMini(true) }} onStory={() => { setAction(null); setStory(true) }} onLink={setLink}
-      onPurchase={() => { setAction(null); setPurchase(true) }}
-      onLogout={logoutSession} /> : null}
-    {mini ? <MiniAppForm path={path} chatId={chatId ?? null} onOpen={(page) => { setMini(false); setWeb(page) }}
-      onLink={(url, write) => { setMini(false); void openExternal(url, write) }} onClose={() => setMini(false)} /> : null}
-    {story ? <StoryForm path={path} onClose={() => setStory(false)} onPosted={() => { setStory(false); notify('故事已提交发布') }} /> : null}
-    {storyLibrary ? <StoryLibrary path={path} posterId={storyLibrary.id} posterName={storyLibrary.label} onClose={() => setStoryLibrary(null)} /> : null}
-    {purchase ? <PurchaseWindow path={path} onClose={() => setPurchase(false)} onInvoice={(source) => { setPurchase(false); setInvoice(source) }} /> : null}
+    {accountPanel ? <AccountTools path={path} account={state} initial={accountPanel} chatId={chatId ?? null}
+      folders={folders} onFoldersChanged={() => void loadFolders()} onClose={() => setAccountPanel(null)}
+      onChat={(next) => { setChats((old) => [next, ...old.filter((item) => item.id !== next.id)]); selectChat(next) }}
+      onWeb={(page) => { setAccountPanel(null); setWeb(page) }}
+      onLink={(url, write) => { setAccountPanel(null); void openExternal(url, write) }}
+      onInvoice={(source) => { setAccountPanel(null); setInvoice(source) }}
+      onLogout={logoutSession} notify={notify} /> : null}
+    {chatTools ? <ChatTools path={path} chatId={chatId ?? null} topic={topicId} initialAction={initialAction}
+      onClose={() => setChatTools(false)}
+      onScheduled={chat ? () => { setChatTools(false); setScheduledChat(chat) } : undefined}
+      onMini={() => { setChatTools(false); setMini(true) }} onStory={() => { setChatTools(false); setStory(true) }} onLink={setLink} /> : null}
+    {mini ? <Modal title="打开 Telegram 小程序" onClose={() => setMini(false)}>
+      <MiniAppForm path={path} chatId={chatId ?? null} onOpen={(page) => { setMini(false); setWeb(page) }}
+        onLink={(url, write) => { setMini(false); void openExternal(url, write) }} />
+    </Modal> : null}
+    {story ? <Modal title="发布故事" onClose={() => setStory(false)}>
+      <StoryForm path={path} onPosted={() => { setStory(false); notify('故事已提交发布') }} />
+    </Modal> : null}
+    {storyLibrary ? <Modal title="故事" description={storyLibrary.label} onClose={() => setStoryLibrary(null)} wide>
+      <StoryLibrary path={path} posterId={storyLibrary.id} />
+    </Modal> : null}
     {stickerPicker && chatId ? <StickerPicker path={path} chat={chatId} topic={topicId} onClose={() => setStickerPicker(false)} onMessage={(item) => {
       setHistory((old) => [item, ...old.filter((previous) => previous.id !== item.id)]); setStickerPicker(false)
     }} onEmoji={(value) => {

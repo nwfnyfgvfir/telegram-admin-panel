@@ -1,6 +1,19 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+/// <reference types="vite/client" />
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, CircleAlert, Inbox, X } from 'lucide-react'
 import { api, type Egress, type Status } from './api'
+
+export function TriCheckbox({ checked, indeterminate, ...props }: {
+  checked: boolean; indeterminate: boolean; 'aria-label': string
+  onChange: (event: React.ChangeEvent<HTMLInputElement>) => void
+  onClick?: (event: React.MouseEvent<HTMLInputElement>) => void
+}) {
+  const ref = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate
+  }, [indeterminate])
+  return <input ref={ref} className="selection-checkbox" type="checkbox" title={props['aria-label']} checked={checked} {...props} />
+}
 
 const STATUS: Record<Status, string> = {
   online: '在线', offline: '离线', queued: '排队中',
@@ -43,26 +56,33 @@ export function openContextMenu(menu: HTMLDivElement | null, x: number, y: numbe
   menu.querySelector('button')?.focus()
 }
 
-export function Modal({ title, description, onClose, children, wide = false, fullscreen = false }: {
-  title: string; description?: string; onClose: () => void; children: ReactNode; wide?: boolean; fullscreen?: boolean
+export function Dialog({ title, className, onClose, children }: {
+  title: string; className: string; onClose: () => void; children: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  const id = useId()
   useEffect(() => {
     const dialog = ref.current
     dialog?.showModal()
     return () => { if (dialog?.open) dialog.close() }
   }, [])
-  return <dialog ref={ref} className={`modal${wide ? ' modal-wide' : ''}${fullscreen ? ' modal-fullscreen' : ''}`} aria-labelledby={id}
+  return <dialog ref={ref} className={`modal ${className}`} aria-label={title}
     onCancel={(event) => { event.preventDefault(); onClose() }}
     onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    {children}
+  </dialog>
+}
+
+export function Modal({ title, description, onClose, children, wide = false, fullscreen = false }: {
+  title: string; description?: string; onClose: () => void; children: ReactNode; wide?: boolean; fullscreen?: boolean
+}) {
+  return <Dialog title={title} className={`${wide ? 'modal-wide' : ''}${fullscreen ? ' modal-fullscreen' : ''}`} onClose={onClose}>
     <div className="modal-inner">
-      <div className="modal-heading"><div><h2 id={id}>{title}</h2>{description ? <p>{description}</p> : null}</div>
+      <div className="modal-heading"><div><h2>{title}</h2>{description ? <p>{description}</p> : null}</div>
         <button className="icon-button" aria-label="关闭" onClick={onClose}><X size={19} /></button>
       </div>
       {children}
     </div>
-  </dialog>
+  </Dialog>
 }
 
 export function Err({ message }: { message: string }) {
@@ -76,28 +96,42 @@ export function browserLink(value: string) {
   } catch { return null }
 }
 
-const exitLocations = new Map<string, Promise<string | null>>()
+const flagUrls = import.meta.glob<string>('/node_modules/flag-icons/flags/4x3/[a-z][a-z].svg', {
+  eager: true, query: '?no-inline', import: 'default',
+})
 
-function ExitLocation({ ip }: { ip: string }) {
-  const [location, setLocation] = useState<string | null>(null)
+type ExitRegion = { location: string | null; country_code: string | null }
+const exitLocations = new Map<string, { expires: number; lookup: Promise<ExitRegion | null> }>()
+
+function LocatedIp({ ip }: { ip: string }) {
+  const [region, setRegion] = useState<ExitRegion | null>(null)
   useEffect(() => {
     let current = true
-    let lookup = exitLocations.get(ip)
-    if (!lookup) {
-      lookup = api<{ location: string | null }>(`/egress-location?ip=${encodeURIComponent(ip)}`)
-        .then((result) => result.location).catch(() => null)
-      exitLocations.set(ip, lookup)
+    let entry = exitLocations.get(ip)
+    if (!entry || entry.expires < Date.now()) {
+      const lookup = api<ExitRegion>(`/egress-location?ip=${encodeURIComponent(ip)}`).catch(() => null)
+      entry = { expires: Date.now() + 600_000, lookup }
+      exitLocations.set(ip, entry)
       if (exitLocations.size > 256) exitLocations.delete(exitLocations.keys().next().value!)
     }
-    void lookup.then((value) => { if (current) setLocation(value) })
+    void entry.lookup.then((value) => { if (current) setRegion(value) })
     return () => { current = false }
   }, [ip])
-  return <>{location ? <small className="exit-location" title={location}>{location}</small> : null}</>
+  const code = region?.country_code
+  const flag = code && flagUrls[`/node_modules/flag-icons/flags/4x3/${code.toLowerCase()}.svg`]
+  return <>
+    {flag
+      ? <img className="exit-flag" src={flag} alt={region?.location ? '' : code} title={region?.location || code} width={20} height={15} />
+      : <ArrowUpRight size={13} />}
+    <span className="exit-details"><code>{ip}</code>
+      {region?.location ? <small className="exit-location" title={region.location}>{region.location}</small> : null}
+    </span>
+  </>
 }
 
 export function ExitValue({ route }: { route: Pick<Egress, 'ip' | 'status'> | null }) {
   return route?.ip ? <span className={`exit-value ${route.status === 'blocked' ? 'exit-stale' : ''}`}>
-    <ArrowUpRight size={13} /><span className="exit-details"><code>{route.ip}</code><ExitLocation key={route.ip} ip={route.ip} /></span>
+    <LocatedIp key={route.ip} ip={route.ip} />
   </span> : <span className="muted">—</span>
 }
 

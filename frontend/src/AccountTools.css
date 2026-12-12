@@ -1,0 +1,236 @@
+.modal.account-tools {
+  width: min(934px, calc(100% - 32px));
+  height: min(736px, calc(100dvh - 48px));
+  overflow: hidden;
+}
+.account-workspace {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  height: 100%;
+}
+.account-menu, .account-detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.account-menu {
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--sidebar-border);
+}
+.account-workspace header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-shrink: 0;
+}
+.account-workspace header h2 { font-size: 17px; outline: none; }
+.account-menu header { padding: 19px 18px 15px; }
+.account-menu header div { min-width: 0; flex: 1; }
+.account-menu header small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 3px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.account-menu header .icon-button, .account-detail header .icon-button:first-child { display: none; }
+.account-menu .search-field {
+  margin: 0 14px 8px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-color: transparent;
+  border-radius: 12px;
+  padding-inline: 12px;
+}
+.account-menu .search-field:focus-within { border-color: var(--focus); }
+.account-menu .search-field input { font-size: 13px; min-width: 0; }
+.account-menu nav, .account-scroll { overflow-y: auto; overscroll-behavior: contain; }
+.account-menu nav { padding: 0 9px 12px; flex: 1; scroll-padding-block: 8px; }
+.account-menu nav h3 {
+  padding: 14px 12px 6px;
+  font-size: 12px;
+  color: var(--sidebar-muted);
+  font-weight: 600;
+}
+.account-menu nav p { padding: 22px 12px; color: var(--muted); font-size: 13px; text-align: center; }
+.account-menu nav button, .profile-fields > button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 12px;
+  text-align: left;
+  color: var(--ink);
+  border: 0;
+  background: transparent;
+}
+.account-menu nav button {
+  min-height: 39px;
+  padding: 8px 12px;
+  font-size: 14px;
+  border-radius: 9px;
+  color: var(--sidebar-ink);
+  transition: background-color 120ms ease;
+}
+.account-menu nav svg { flex-shrink: 0; color: var(--sidebar-muted); }
+.account-menu nav svg:last-child { margin-left: auto; width: 14px; opacity: 0; }
+.account-menu nav button:hover { background: var(--sidebar-hover); }
+.account-menu nav button[aria-current] {
+  background: var(--sidebar-active-bg);
+  color: var(--sidebar-active-text);
+  font-weight: 650;
+}
+.account-menu nav button[aria-current] svg, .account-menu nav button:hover svg:last-child { color: inherit; opacity: 1; }
+.account-menu nav button.account-signout { margin-top: 14px; color: var(--danger); }
+.account-menu nav .account-signout svg { color: inherit; }
+.account-menu nav .account-signout[aria-current] { background: var(--danger-inset); color: var(--danger); }
+.account-detail { position: relative; }
+.account-notice {
+  position: absolute;
+  inset: auto auto 20px 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 10px 16px;
+  border-radius: 20px;
+  background: var(--green-soft);
+  color: var(--green-dark);
+  box-shadow: var(--popover-shadow);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.account-notice svg { flex-shrink: 0; }
+.account-detail > header {
+  padding: 13px 16px 13px 25px;
+  border-bottom: 1px solid var(--line);
+}
+.account-detail header h2 { flex: 1; }
+.account-scroll { padding: 22px 25px 26px; flex: 1; overflow-wrap: anywhere; }
+.account-scroll .form, .account-scroll .native-card-list { grid-template-columns: minmax(0, 1fr); }
+.account-scroll .native-card-list, .account-scroll .native-privacy-list { max-height: none; gap: 0; }
+.account-scroll :is(.native-request-row, .native-pick-row, .native-privacy-row) {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  min-height: 56px;
+  padding-inline: 6px;
+}
+.account-scroll button.native-privacy-row { width: 100%; }
+.account-scroll button.native-privacy-row:hover { background: var(--hover); }
+.account-scroll .native-privacy-row > span:last-child {
+  display: inline-flex;
+  align-items: center;
+  color: var(--green);
+  gap: 6px;
+  font-size: 13px;
+}
+.account-scroll .native-privacy-row[aria-expanded=true] svg { transform: rotate(90deg); }
+.account-scroll .native-request-meta strong, .account-scroll .native-privacy-name { font-size: 14px; }
+.account-scroll .native-request-meta small { margin-top: 3px; font-size: 12px; }
+.account-scroll .native-pick-row.active { background: var(--selected); }
+.account-scroll .native-contact-main:hover strong { color: var(--green); }
+.account-scroll .native-toolbar .search-field { min-width: 160px; }
+.account-scroll .native-inline-create { flex-wrap: wrap; }
+.account-scroll .native-inline-create > :first-child { min-width: min(175px, 100%); }
+.account-scroll .native-tab { padding-inline: 10px; }
+.account-scroll .native-split-layout { grid-template-columns: 150px minmax(0, 1fr); }
+.account-scroll .native-split-item { min-width: 0; }
+.account-scroll .native-split-item svg { flex-shrink: 0; }
+.contact-preview { max-height: 30dvh; overflow-y: auto; }
+.contact-preview label { cursor: pointer; }
+.contact-preview label:hover { background: var(--hover); }
+.story-stage.story-preview :is(img, video) { max-height: min(30dvh, 320px); object-fit: contain; }
+.account-profile { width: min(100%, 480px); margin: auto; }
+.telegram-identity {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: clamp(6px, 4vh, 40px) 0 32px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--muted);
+}
+.telegram-identity .chat-avatar-lg { width: 98px; height: 98px; font-size: 30px; margin-bottom: 12px; }
+.telegram-identity h3 { font-size: 23px; font-weight: 650; color: var(--ink); }
+.profile-fields {
+  background: var(--inset);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.profile-fields > button { padding: 0 18px; font-size: 15px; gap: 16px; }
+.profile-fields > button:hover:enabled { background: var(--selected); }
+.profile-fields > button:focus-visible { outline-offset: -3px; }
+.profile-fields > button svg { color: var(--green); flex-shrink: 0; }
+.profile-fields > button svg:last-child { color: var(--muted); }
+.profile-fields > button span { flex: 1; min-width: 0; padding: 14px 0; white-space: pre-wrap; }
+.profile-fields > button:not(:last-child) span { border-bottom: 1px solid var(--line); }
+.profile-fields > button small { display: block; margin-bottom: 3px; color: var(--muted); font-size: 12px; }
+.profile-fields .form { padding: 18px; background: var(--selected); }
+.profile-fields .form .modal-actions { margin: 0; }
+.login-device summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.login-device summary::-webkit-details-marker { display: none; }
+.login-device summary > svg { color: var(--green); flex-shrink: 0; }
+.login-device summary > svg:last-child { color: var(--muted); }
+.login-device details[open] summary > svg:last-child { transform: rotate(180deg); }
+.login-device .info-member-confirm { margin-top: 12px; }
+.account-logout { display: grid; gap: 12px; margin: 12% auto 0; max-width: 370px; text-align: center; }
+.verification-panel strong { display: flex; gap: 8px; align-items: center; }
+.verification-panel .native-status-row svg { color: var(--green); }
+.verification-panel .native-inline-create small { overflow-wrap: anywhere; }
+.verification-panel .modal-actions { flex-wrap: wrap; }
+.verification-panel .modal-actions .text-danger { margin-right: auto; }
+.verification-warning { display: grid; gap: 7px; border-radius: 10px; padding: 14px; color: var(--danger); background: var(--danger-inset); }
+.verification-warning p { margin: 0; font-size: 13px; line-height: 1.6; }
+.account-logout > svg { margin: 0 auto 12px; color: var(--danger); }
+.account-logout p { font-size: 14px; line-height: 1.65; color: var(--muted); }
+.account-logout .modal-actions { justify-content: center; }
+
+@media (max-width: 880px) {
+  .account-scroll .native-split-layout { grid-template-columns: minmax(0, 1fr); }
+  .account-scroll .native-split-list { display: flex; overflow-x: auto; border: 0; padding: 0; max-height: none; }
+  .account-scroll .native-split-item { width: auto; flex-shrink: 0; max-width: 90%; }
+}
+@media (max-width: 740px) {
+  .modal.account-tools {
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+  .account-workspace { grid-template-columns: minmax(0, 1fr); padding-top: env(safe-area-inset-top); }
+  .account-workspace.at-menu .account-detail, .account-workspace:not(.at-menu) .account-menu { display: none; }
+  .account-menu { border: 0; }
+  .account-menu nav button { min-height: 48px; font-size: 15px; }
+  .account-menu nav button[aria-current] { background: transparent; color: var(--ink); font-weight: inherit; }
+  .account-menu nav svg:last-child { opacity: .75; }
+  .account-menu header .icon-button, .account-detail header .icon-button:first-child { display: inline-flex; }
+  .account-detail > header { padding: 9px 12px; gap: 9px; }
+  .account-scroll { padding: 16px 15px max(22px, env(safe-area-inset-bottom)); }
+  .account-menu nav { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .account-scroll .native-toolbar .search-field { flex-basis: 100% !important; }
+  .account-scroll .native-tabs { flex-wrap: wrap; }
+  .account-scroll .native-tab { flex: 1 1 auto; justify-content: center; padding-inline: 5px; font-size: 12px; }
+  .account-scroll .native-tab svg { display: none; }
+  .account-scroll .native-privacy-row { padding-block: 14px; }
+  .account-scroll .native-inline-create > input:first-child { flex-basis: 100%; }
+  .account-scroll .native-topic-actions { gap: 0; }
+  .account-scroll .native-request-row { gap: 6px; }
+  .account-scroll .native-contact-main { gap: 7px; }
+  .telegram-identity .chat-avatar-lg { width: 82px; height: 82px; font-size: 24px; }
+}

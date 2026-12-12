@@ -73,7 +73,7 @@ chmod 600 .env
 
 ```dotenv
 # 预构建 GHCR 镜像地址与版本标签
-PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.17
+PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.18
 
 # 对外访问的 HTTPS 域名（不要加 https://，也不要带路径；如使用非 443 端口写 panel.example.com:8443）
 # 必须与 Nginx 的对外访问地址一致，否则登录和 WebSocket 会因 Origin 校验被拒
@@ -263,7 +263,7 @@ conda run -n telegram-admin-panel docker compose ps
 
 | 变量名 | 必填 | 格式与校验要求 | 说明与注意事项 |
 | --- | --- | --- | --- |
-| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.17` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
+| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.18` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
 | `PANEL_DOMAIN` | 是 | 对外 HTTPS 主机名（如 `panel.example.com` 或 `panel.example.com:8443`） | 生成 `PANEL_PUBLIC_ORIGIN=https://<PANEL_DOMAIN>` 用于 Origin 校验与 Web Push。必须与外部 Nginx 对外地址一致，**不要**加 `https://` 或路径 |
 | `PANEL_BIND` | 否 | `<IP>:<端口>`（默认 `127.0.0.1:8000`） | `panel` 容器映射到宿主机的监听地址。默认仅监听本机回环供本机 Nginx 反代；如端口冲突可改为 `127.0.0.1:8080` |
 | `PANEL_ADMIN_USERNAME` | 否 | 字符串（默认 `admin`） | 面板管理员登录用户名 |
@@ -287,12 +287,12 @@ conda run -n telegram-admin-panel docker compose ps
 ### 发布新版本镜像
 
 ```bash
-git tag v0.1.17
-git push origin v0.1.17
+git tag v0.1.18
+git push origin v0.1.18
 ```
 
 推送后工作流会自动生成并推送以下标签：
-- 稳定语义化版本（如 `v0.1.17`）：同时推送 `v0.1.17`、`0.1.17`、`0.1` 与 `latest`；
+- 稳定语义化版本（如 `v0.1.18`）：同时推送 `v0.1.18`、`0.1.18`、`0.1` 与 `latest`；
 - 预发布版本（如 `v0.1.0-rc.1`）：推送 `v0.1.0-rc.1` 与 `0.1.0-rc.1`（不覆盖 `latest`）；
 - 也可在 GitHub 仓库的 **Actions → Publish Docker image to GHCR** 页面点击 **Run workflow** 手动触发构建（生成 `sha-<commit>` 标签）。
 

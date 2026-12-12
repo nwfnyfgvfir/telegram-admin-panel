@@ -682,14 +682,18 @@ class DemoRuntime:
                 "has_password": False, "password_hint": "", "has_recovery_email_address": False, "email_address_pattern": "",
             })
         if method == "setPassword":
-            has_pwd = bool(body.get("new_password"))
-            self.demo_password[account_id] = {
-                "has_password": has_pwd,
-                "password_hint": body.get("new_hint", ""),
-                "has_recovery_email_address": bool(body.get("new_recovery_email_address")),
-                "email_address_pattern": body.get("new_recovery_email_address", ""),
+            previous = self.demo_password.get(account_id, {})
+            enabled = bool(body.get("new_password"))
+            email = previous.get("email_address_pattern", "") if enabled else ""
+            pwd = self.demo_password[account_id] = {
+                "has_password": enabled,
+                "password_hint": body.get("new_hint", "") if enabled else "",
+                "has_recovery_email_address": bool(email),
+                "email_address_pattern": email,
             }
-            return {"@type": "ok"}
+            if enabled and body.get("set_recovery_email_address"):
+                pwd["recovery_email_address_code_info"] = {"email_address_pattern": body["new_recovery_email_address"]}
+            return pwd
         if method == "getBlockedMessageSenders":
             blocked = self.demo_blocked.setdefault(account_id, [206])
             return {"total_count": len(blocked), "senders": [{"@type": "messageSenderUser", "user_id": uid} for uid in blocked]}
@@ -748,20 +752,30 @@ class DemoRuntime:
             return {"sessions": sessions}
         if method == "getRecoveryEmailAddress":
             pwd = self.demo_password.get(account_id, {})
-            return {"recovery_email_address": pwd.get("email_address_pattern") or "demo@example.com"}
+            return {"recovery_email_address": pwd.get("email_address_pattern", "")}
         if method == "setRecoveryEmailAddress":
-            pwd = self.demo_password.setdefault(account_id, {"has_password": True, "password_hint": ""})
-            pwd["has_recovery_email_address"] = True
-            pwd["email_address_pattern"] = body.get("new_recovery_email_address", "")
-            return {"@type": "ok"}
-        if method in {"checkRecoveryEmailAddressCode", "resendRecoveryEmailAddressCode", "requestPasswordRecovery", "checkPasswordRecoveryCode"}:
+            pwd = self.demo_password.get(account_id)
+            if not pwd or not pwd["has_password"]:
+                raise HTTPException(409, "请先开启两步验证")
+            if address := body.get("new_recovery_email_address"):
+                pwd["recovery_email_address_code_info"] = {"email_address_pattern": address}
+            else:
+                pwd.pop("recovery_email_address_code_info", None)
+                pwd.update(has_recovery_email_address=False, email_address_pattern="")
+            return pwd
+        if method == "checkRecoveryEmailAddressCode":
+            pwd = self.demo_password.get(account_id)
+            if not pwd or not pwd["has_password"]:
+                raise HTTPException(409, "请先开启两步验证")
+            if pending := pwd.pop("recovery_email_address_code_info", None):
+                pwd.update(has_recovery_email_address=True, email_address_pattern=pending["email_address_pattern"])
+            return pwd
+        if method in {"resendRecoveryEmailAddressCode", "requestPasswordRecovery", "checkPasswordRecoveryCode"}:
             return {"@type": "ok"}
         if method == "recoverPassword":
-            self.demo_password[account_id] = {
-                "has_password": True, "password_hint": body.get("new_hint", ""),
-                "has_recovery_email_address": True, "email_address_pattern": "demo@example.com",
-            }
-            return {"@type": "ok"}
+            pwd = self.demo_password.setdefault(account_id, {})
+            pwd.update(has_password=True, password_hint=body.get("new_hint", ""))
+            return pwd
         if method in {"getContacts", "searchContacts", "addContact", "removeContacts"}:
             contacts = self.demo_contacts.setdefault(account_id, [202, 205])
             if method == "addContact":

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { Archive, ArrowDown, ArrowUp, BarChart3, ChevronLeft, ChevronRight, Eye, FolderHeart, Plus } from 'lucide-react'
+import { Archive, ArrowDown, ArrowUp, BarChart3, ChevronLeft, ChevronRight, Eye, FolderHeart, Plus, Search } from 'lucide-react'
 import { api, errorText, patch, post, type FormattedText, type Photo, type TdFile } from './api'
 import { extractStatMetrics } from './ChatManageModals'
-import { dateLabel, Empty, Err, Modal } from './ui'
+import { choiceEndpoint, type Choice } from './EntityPicker'
+import { ChatAvatar, dateLabel, Empty, Err } from './ui'
 
 type StorySummary = { story_id: number; date: number }
 type StoryPage = { poster_id: number; items: StorySummary[]; next: number }
@@ -22,9 +23,7 @@ type StoryInteraction = {
 
 const STORY_REACTIONS = ['❤', '👍', '🔥', '👏', '😁', '🎉']
 
-export function StoryLibrary({ path, posterId, posterName, onClose }: {
-  path: string; posterId?: number; posterName: string; onClose: () => void
-}) {
+export function StoryLibrary({ path, posterId }: { path: string; posterId?: number }) {
   const [section, setSection] = useState<'stories' | 'albums'>('stories')
   const [type, setType] = useState<StoryList>('active')
   const [stories, setStories] = useState<StoryPage | null>(null)
@@ -59,7 +58,7 @@ export function StoryLibrary({ path, posterId, posterName, onClose }: {
   const current = stories?.items[index]
   const resolvedPoster = posterId ?? stories?.poster_id
 
-  return <Modal title="故事" description={posterName} onClose={onClose} wide>
+  return <>
     <div className="native-tabs" role="tablist" aria-label="故事管理">
       <button type="button" role="tab" aria-selected={section === 'stories'} className={`native-tab${section === 'stories' ? ' active' : ''}`}
         onClick={() => setSection('stories')}>故事浏览</button>
@@ -98,7 +97,7 @@ export function StoryLibrary({ path, posterId, posterName, onClose }: {
     ) : resolvedPoster ? (
       <StoryAlbumsPanel path={path} chatId={resolvedPoster} availableStories={stories?.items ?? []} />
     ) : null}
-  </Modal>
+  </>
 }
 
 function StoryPlayer({ path, poster, isOwn, summary, onDelete }: {
@@ -111,8 +110,7 @@ function StoryPlayer({ path, poster, isOwn, summary, onDelete }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [reacted, setReacted] = useState<string | null>(null)
-  const [interactions, setInteractions] = useState<StoryInteraction[] | null>(null)
-  const [loadingInteractions, setLoadingInteractions] = useState(false)
+  const [showViewers, setShowViewers] = useState(false)
   const [stats, setStats] = useState<Record<string, unknown> | null>(null)
   const [loadingStats, setLoadingStats] = useState(false)
   const endpoint = `${path}/stories/${poster}/${summary.story_id}`
@@ -144,18 +142,6 @@ function StoryPlayer({ path, poster, isOwn, summary, onDelete }: {
     } catch (failure) { setError(errorText(failure)) }
   }
 
-  async function loadInteractions() {
-    setLoadingInteractions(true)
-    setError('')
-    try {
-      const res = await post<{ interactions?: StoryInteraction[] }>(`${path}/actions/story_interactions`, {
-        values: { story_id: summary.story_id, query: '', offset: '' },
-      })
-      setInteractions(res.interactions ?? [])
-    } catch (failure) { setError(errorText(failure)) }
-    finally { setLoadingInteractions(false) }
-  }
-
   async function loadStats() {
     setLoadingStats(true)
     setError('')
@@ -184,8 +170,8 @@ function StoryPlayer({ path, poster, isOwn, summary, onDelete }: {
             aria-pressed={reacted === emoji} onClick={() => void reactStory(emoji)}>{emoji}</button>
         ))}
       </div>
-      {isOwn ? <button type="button" className="button secondary compact" disabled={loadingInteractions} onClick={() => void loadInteractions()}>
-        <Eye size={14} />{loadingInteractions ? '读取中…' : '观看与互动'}
+      {isOwn ? <button type="button" className="button secondary compact" aria-expanded={showViewers} onClick={() => setShowViewers(!showViewers)}>
+        <Eye size={14} />观看与互动
       </button> : null}
       <button type="button" className="button secondary compact" disabled={loadingStats} onClick={() => void loadStats()}>
         <BarChart3 size={14} />{loadingStats ? '读取中…' : '统计'}
@@ -215,26 +201,75 @@ function StoryPlayer({ path, poster, isOwn, summary, onDelete }: {
         ) : <p className="muted" style={{ fontSize: 12 }}>暂无可用故事统计。</p>}
       </div>
     ) : null}
-    {interactions !== null ? (
-      <div className="native-subcard" style={{ marginTop: 10 }}>
-        <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>观看者与互动（{interactions.length}）</strong>
-        {interactions.length ? (
-          <div className="native-card-list" style={{ maxHeight: 180 }}>
-            {interactions.map((row, idx) => (
-              <div key={idx} className="native-request-row" style={{ padding: '6px 9px' }}>
-                <div className="native-request-meta">
-                  <strong>用户 #{row.actor_id?.user_id ?? row.actor_id?.chat_id ?? '未知'}</strong>
-                  <small>{row.interaction_date ? dateLabel(row.interaction_date) : '已查看'}</small>
-                </div>
-                {row.type?.chosen_reaction_type?.emoji ? <span style={{ fontSize: 16 }}>{row.type.chosen_reaction_type.emoji}</span> : null}
-              </div>
-            ))}
-          </div>
-        ) : <p className="muted" style={{ fontSize: 12 }}>暂无观看或互动记录。</p>}
-      </div>
-    ) : null}
+    {isOwn && showViewers ? <StoryViewers path={path} storyId={summary.story_id} /> : null}
     <Err message={error} />
   </>
+}
+
+function StoryViewers({ path, storyId }: { path: string; storyId: number }) {
+  const [query, setQuery] = useState('')
+  const [offset, setOffset] = useState('')
+  const [next, setNext] = useState('')
+  const [items, setItems] = useState<(StoryInteraction & { name: string })[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    async function names(kind: 'users' | 'chats', ids: number[]) {
+      if (!ids.length) return new Map<string, string>()
+      const result = await api<{ items: Choice[] }>(choiceEndpoint(path, kind, { selected: ids }), { signal })
+        .catch(() => ({ items: [] }))
+      return new Map(result.items.map((item) => [item.value, item.label]))
+    }
+    async function load() {
+      setError('')
+      setLoading(true)
+      try {
+        const result = await api<{ interactions?: StoryInteraction[]; next_offset?: string }>(`${path}/actions/story_interactions`, {
+          method: 'POST', signal, body: JSON.stringify({ values: { story_id: storyId, query: query.trim(), offset } }),
+        })
+        const rows = result.interactions ?? []
+        const [users, chats] = await Promise.all([
+          names('users', rows.flatMap((row) => row.actor_id?.user_id ?? [])),
+          names('chats', rows.flatMap((row) => row.actor_id?.chat_id ?? [])),
+        ])
+        if (signal.aborted) return
+        const entries = rows.map((row) => {
+          const actor = row.actor_id
+          const name = actor?.user_id ? users.get(String(actor.user_id)) : chats.get(String(actor?.chat_id))
+          return { ...row, name: name || '未知观看者' }
+        })
+        setItems((old) => offset ? [...old, ...entries] : entries)
+        setNext(result.next_offset === offset ? '' : result.next_offset ?? '')
+      } catch (failure) { if (!signal.aborted) setError(errorText(failure)) }
+      finally { if (!signal.aborted) setLoading(false) }
+    }
+    const timer = window.setTimeout(() => void load(), query && !offset ? 250 : 0)
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [path, storyId, query, offset])
+
+  return <div className="native-subcard form">
+    <div className="search-field">
+      <Search size={16} />
+      <input aria-label="搜索观看者" value={query} placeholder="搜索观看者" onChange={(event) => {
+        setQuery(event.target.value); setOffset(''); setNext(''); setItems([]); setLoading(true)
+      }} />
+    </div>
+    <Err message={error} />
+    {items.map((row, index) => <div key={index} className="native-request-row">
+      <ChatAvatar path={path} name={row.name} size="sm" />
+      <div className="native-request-meta">
+        <strong>{row.name}</strong>
+        <small>{row.interaction_date ? dateLabel(row.interaction_date) : '已查看'}</small>
+      </div>
+      {row.type?.chosen_reaction_type?.emoji}
+    </div>)}
+    {loading ? <p className="muted" role="status">正在读取互动…</p>
+      : next ? <button className="button secondary compact" onClick={() => setOffset(next)}>加载更多互动</button>
+      : !error && !items.length ? <p className="muted">暂无观看或互动记录。</p> : null}
+  </div>
 }
 
 function StoryAlbumsPanel({ path, chatId, availableStories }: { path: string; chatId: number; availableStories: StorySummary[] }) {

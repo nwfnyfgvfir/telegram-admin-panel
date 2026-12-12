@@ -145,9 +145,12 @@ async def account_events(request: Request, account: AccountId, after: int = 0):
         nonlocal cursor
         view = None
         yield "retry: 2000\n\n"
-        while panel.store.session_valid(token) and panel.store.account(account) and not await request.is_disconnected():
+        while panel.store.session_valid(token) and not await request.is_disconnected():
+            record = panel.store.account(account)
+            if not record:
+                break
             entry = panel.pool.active.get(account)
-            next_view = panel.pool.snapshot(account)
+            next_view = panel.account_state(record)
             if next_view != view:
                 view = next_view
                 yield sse("state", view)
@@ -1218,6 +1221,14 @@ async def perform_action(request: Request, account: AccountId, action_id: str, b
     if action_id == "stars" and not values.get("user_id"):
         values["user_id"] = (await pool.call(account, td("getMe")))["id"]
     command = action.request(values, body.chat_id)
+    if action_id in {"password", "recovery_email"}:
+        changing_password = action_id == "password"
+        new_value = command["new_password" if changing_password else "new_recovery_email_address"]
+        if not new_value and values.get("remove") is not True:
+            raise HTTPException(422, "请明确确认移除操作")
+        current = command["old_password" if changing_password else "password"]
+        if not current and (not changing_password or not new_value):
+            raise HTTPException(422, "请输入当前两步验证密码")
     if action_id == "folder_edit":
         original = await pool.call(account, td("getChatFolder", chat_folder_id=command["chat_folder_id"]))
         changed = command["folder"]

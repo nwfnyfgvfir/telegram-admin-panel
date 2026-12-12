@@ -38,7 +38,7 @@ export function errorText(error: unknown) {
   return error instanceof Error ? error.message : '操作暂时不可用'
 }
 
-export type Session = { authenticated: boolean; demo: boolean; username: string | null }
+export type Session = { authenticated: boolean; demo: boolean; totp: boolean; username: string | null }
 export type Status = 'offline' | 'online' | 'queued' | 'connecting' | 'authorization' | 'blocked' | 'worker_error'
 export type Egress = { status: string; ip: string | null; checked_at: number | null; reason: string | null; ip_changes?: number }
 export type Authorization = {

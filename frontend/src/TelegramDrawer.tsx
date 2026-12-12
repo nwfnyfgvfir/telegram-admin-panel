@@ -29,13 +29,9 @@ import {
   Wrench,
   X,
 } from 'lucide-react'
+import type { AccountPage } from './AccountTools'
 import type { Account } from './api'
-import { Avatar, ExitValue, StatusPill } from './ui'
-
-export type AccountPanelKind =
-  | 'profile' | 'contacts' | 'folders' | 'devices'
-  | 'privacy' | 'password' | 'blocked' | 'websites'
-  | 'new_group' | 'new_channel' | 'new_direct' | 'new_secret' | 'public_chat' | 'join_invite'
+import { Avatar, dateLabel, ExitValue, StatusPill } from './ui'
 
 export function TelegramDrawer({
   account,
@@ -46,11 +42,9 @@ export function TelegramDrawer({
   onSelectAccount,
   onSavedMessages,
   onOpenPanel,
-  onOpenAction,
   onStoryLibrary,
   onStory,
   onMini,
-  onPurchase,
   onAccountSettings,
   onToggleDiagnostics,
   onLogout,
@@ -62,12 +56,10 @@ export function TelegramDrawer({
   onClose: () => void
   onSelectAccount: (id: string) => void
   onSavedMessages: () => void
-  onOpenPanel: (panel: AccountPanelKind) => void
-  onOpenAction: (actionId?: string) => void
+  onOpenPanel: (panel: AccountPage) => void
   onStoryLibrary: () => void
   onStory: () => void
   onMini: () => void
-  onPurchase: () => void
   onAccountSettings: () => void
   onToggleDiagnostics: () => void
   onLogout: () => void
@@ -75,12 +67,7 @@ export function TelegramDrawer({
   const [accountsExpanded, setAccountsExpanded] = useState(false)
   const [confirmLogout, setConfirmLogout] = useState(false)
 
-  function openTool(actionId?: string) {
-    onClose()
-    onOpenAction(actionId)
-  }
-
-  function openPanel(panel: AccountPanelKind) {
+  function openPanel(panel: AccountPage) {
     onClose()
     onOpenPanel(panel)
   }
@@ -117,6 +104,7 @@ export function TelegramDrawer({
           </button>
           {account.egress?.ip ? (
             <div className="tg-drawer-egress">
+              {account.egress.checked_at ? <small className="muted">上次检测 · {dateLabel(account.egress.checked_at)}</small> : null}
               <ExitValue route={account.egress} />
             </div>
           ) : null}
@@ -155,6 +143,9 @@ export function TelegramDrawer({
 
         <div className="tg-drawer-body">
           <div className="tg-drawer-group">
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('all')}>
+              <Wrench size={17} /><span>全部账号工具</span>
+            </button>
             <button type="button" className="tg-drawer-item" onClick={onSavedMessages}>
               <Bookmark size={17} /><span>收藏夹</span>
             </button>
@@ -193,7 +184,7 @@ export function TelegramDrawer({
             <button type="button" className="tg-drawer-item" onClick={() => openPanel('contacts')}>
               <Contact size={17} /><span>联系人</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool('contact_import')}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('vcard_import')}>
               <UserPlus size={17} /><span>导入已选联系人</span>
             </button>
             <button type="button" className="tg-drawer-item" onClick={() => openPanel('folders')}>
@@ -202,7 +193,7 @@ export function TelegramDrawer({
             <button type="button" className="tg-drawer-item" onClick={() => { onClose(); onMini() }}>
               <Globe2 size={17} /><span>打开小程序</span>
             </button>
-            <button type="button" className="tg-drawer-item" onClick={() => { onClose(); onPurchase() }}>
+            <button type="button" className="tg-drawer-item" onClick={() => openPanel('purchase')}>
               <Sparkles size={17} /><span>购买与赠礼</span>
             </button>
           </div>
@@ -230,16 +221,13 @@ export function TelegramDrawer({
           </div>
 
           <div className="tg-drawer-group">
-            <div className="tg-drawer-section-label">面板与工具</div>
+            <div className="tg-drawer-section-label">管理面板</div>
             <button type="button" className="tg-drawer-item" onClick={() => { onClose(); onAccountSettings() }}>
               <Settings2 size={17} /><span>账号设置</span>
             </button>
             <button type="button" className="tg-drawer-item" disabled={changingDiagnostics} onClick={onToggleDiagnostics}>
               <Terminal size={17} /><span>{diagnosticsEnabled ? '关闭实时日志' : '开启实时日志'}</span>
               {diagnosticsEnabled ? <em className="tg-drawer-pill">开启</em> : null}
-            </button>
-            <button type="button" className="tg-drawer-item" onClick={() => openTool(undefined)}>
-              <Wrench size={17} /><span>全部账号工具（高级）</span>
             </button>
           </div>
         </div>

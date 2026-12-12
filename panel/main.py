@@ -168,16 +168,22 @@ class Panel:
             raise HTTPException(404, "账号不存在")
         return account
 
-    def account_view(self, account: dict, include_auth: bool = False) -> dict:
-        account = account.copy()
+    def account_state(self, account: dict) -> dict:
+        """The same runtime state and last successful observation for REST and SSE."""
         view = self.pool.snapshot(account["id"])
-        ip = account.pop("checked_exit_ip", None)
-        checked_at = account.pop("exit_checked_at", None)
-        changes = account.pop("exit_ip_changes", None)
+        ip = account.get("checked_exit_ip")
         if ip is not None:
             blocked = view["status"] == "blocked"
-            view["egress"] = {"status": "blocked" if blocked else "verified", "ip": ip, "checked_at": checked_at,
-                              "ip_changes": changes, "reason": view["reason"] if blocked else None}
+            view["egress"] = {"status": "blocked" if blocked else "verified", "ip": ip,
+                              "checked_at": account.get("exit_checked_at"), "ip_changes": account.get("exit_ip_changes"),
+                              "reason": view["reason"] if blocked else None}
+        return view
+
+    def account_view(self, account: dict, include_auth: bool = False) -> dict:
+        view = self.account_state(account)
+        account = account.copy()
+        for field in ("checked_exit_ip", "exit_checked_at", "exit_ip_changes"):
+            account.pop(field, None)
         if not include_auth:
             view.pop("auth", None)
         return {**account, **view, "pinned": bool(account["pinned"])}
@@ -258,7 +264,8 @@ async def login(request: Request, response: Response, body: Login):
     panel.store.put_session(token, SESSION_TTL)
     panel.security.record(request, "login", token)
     response.set_cookie(COOKIE, token, max_age=SESSION_TTL, secure=settings.secure_cookies, httponly=True, samesite="strict")
-    return {"authenticated": True, "username": settings.username, "demo": settings.mode == "demo"}
+    return {"authenticated": True, "username": settings.username, "demo": settings.mode == "demo",
+            "totp": panel.security.enabled()}
 
 
 @api.delete("/session")

@@ -41,7 +41,7 @@ function WorkspaceNav({ view, onNavigate }: { view: View; onNavigate: (view: Vie
   </button>)}</nav>
 }
 
-function SignIn({ demo, onSignIn }: { demo: boolean; onSignIn: (session: Session) => void }) {
+function SignIn({ demo, totp, onSignIn }: { demo: boolean; totp: boolean; onSignIn: (session: Session) => void }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   async function authenticate(event: FormEvent<HTMLFormElement>) {
@@ -51,15 +51,17 @@ function SignIn({ demo, onSignIn }: { demo: boolean; onSignIn: (session: Session
     setError('')
     try {
       onSignIn(await post<Session>('/session', { username: fields.get('username'), password: fields.get('password'), code: fields.get('code') ?? '' }))
-    } catch (error) { setError(errorText(error)) }
-    finally { setBusy(false) }
+    } catch (error) {
+      setError(errorText(error))
+      void api<Session>('/session').then(onSignIn).catch(() => undefined)
+    } finally { setBusy(false) }
   }
   return <main className="sign-in"><div className="sign-in-aside"><Brand /><div className="sign-in-art"><img src={logoMark} alt="" /></div></div>
     <div className="sign-in-body"><div className="sign-in-card"><h1>登录工作台</h1><p>{demo ? '演示环境使用本地示例账号。' : '使用管理员凭据继续。'}</p>
       <form className="form" onSubmit={authenticate}>
         <label>用户名<input name="username" autoComplete="username" required autoFocus defaultValue={demo ? 'admin' : undefined} /></label>
         <label>密码<input name="password" type="password" autoComplete="current-password" required defaultValue={demo ? 'demo-workspace' : undefined} /></label>
-        {!demo && <label>动态验证码（已开启两步验证时必填）<input name="code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} pattern="[0-9]{6}" /></label>}
+        {totp && <label>动态验证码<input name="code" required inputMode="numeric" autoComplete="one-time-code" maxLength={6} pattern="[0-9]{6}" /></label>}
         <Err message={error} /><button className="button primary" disabled={busy}>{busy ? '登录中…' : '登录'}<ArrowRight size={17} /></button>
       </form></div></div></main>
 }
@@ -91,10 +93,11 @@ function App() {
       setMobileNavOpen(false)
       setSession((prior) => prior ? { ...prior, authenticated: false } : prior)
       setData(null)
+      void getSession()
     }
     window.addEventListener('panel-session-expired', clear)
     return () => window.removeEventListener('panel-session-expired', clear)
-  }, [])
+  }, [getSession])
   useEffect(() => {
     const mobile = window.matchMedia('(max-width: 800px), (max-width: 980px) and (max-height: 540px) and (pointer: coarse)')
     const closeOnDesktop = () => { if (!mobile.matches) mobileNav.current?.close() }
@@ -154,7 +157,7 @@ function App() {
   function openAccount(account: Account) { setFocus(account.id); navigateTo('chats') }
 
   if (!session) return <div className="boot"><Layers3 size={29} />{bootError ? <><Err message={bootError} /><button className="button secondary" onClick={() => void getSession()}>重试</button></> : '连接管理面板…'}</div>
-  if (!session.authenticated) return <SignIn demo={session.demo} onSignIn={setSession} />
+  if (!session.authenticated) return <SignIn demo={session.demo} totp={session.totp} onSignIn={setSession} />
   const nav = NAV.find((item) => item.key === view)!
   const sidebarLabel = sidebarCollapsed ? '展开侧栏' : '收起侧栏'
   const editingAccount = editor && editor !== 'new' ? data?.accounts.find(({ id }) => id === editor.id) ?? editor : undefined
@@ -212,7 +215,7 @@ function App() {
           {data?.version ? <span className="app-version" title="面板版本">v{data.version}</span> : null}
         </div>
         <div className="top-actions">
-          {!session.demo && <AdminSecurity />}
+          {!session.demo && <AdminSecurity onChange={(totp) => setSession((prior) => prior && { ...prior, totp })} />}
           <a className="icon-button" href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer"
             aria-label="GitHub 仓库" title="GitHub 仓库"><GitHubIcon size={17} /></a>
           <button className="icon-button" aria-label="刷新工作台" title="刷新工作台" onClick={() => void refresh()}><RefreshCw size={17} /></button>

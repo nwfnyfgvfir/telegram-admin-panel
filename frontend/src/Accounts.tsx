@@ -3,7 +3,7 @@ import { Activity, ArrowUpRight, Check, ChevronLeft, ChevronRight, ChevronsDownU
 import { AccountLoginBackup } from './AccountLoginBackup'
 import { api, errorText, patch, post, type Account, type AccountDetail, type Egress, type Gateway, type Notify, type ProxyNode, type Workspace } from './api'
 import { proxyBindings, ProxySelect } from './ProxyNodes'
-import { Avatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill } from './ui'
+import { Avatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill, TriCheckbox } from './ui'
 
 const PAGE_SIZE = 8
 const VIEW_MODE_KEY = 'telegram-panel-accounts-view'
@@ -21,18 +21,6 @@ function savedViewMode(): AccountViewMode {
 function saveViewMode(mode: AccountViewMode) {
   try { localStorage.setItem(VIEW_MODE_KEY, mode) }
   catch { /* Keep preference in memory. */ }
-}
-
-function TriCheckbox({ checked, indeterminate, ...props }: {
-  checked: boolean; indeterminate: boolean; 'aria-label': string
-  onChange: (event: React.ChangeEvent<HTMLInputElement>) => void
-  onClick?: (event: React.MouseEvent<HTMLInputElement>) => void
-}) {
-  const ref = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    if (ref.current) ref.current.indeterminate = indeterminate
-  }, [indeterminate])
-  return <input ref={ref} type="checkbox" checked={checked} {...props} />
 }
 
 export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notify }: {
@@ -96,6 +84,8 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
   const filteredBackupIds = filtered.filter((account) => account.telegram_id).map((account) => account.id)
   const backupFilterSelected = filteredBackupIds.length > 0 && filteredBackupIds.every((id) => selected.has(id))
   const scopeAccounts = viewMode === 'grouped' ? filtered : visible
+  const showBackupSelection = filteredBackupIds.length > 0 &&
+    (filteredBackupIds.length !== scopeAccounts.length || scopeAccounts.some((account) => !account.telegram_id))
   const scopeSelected = scopeAccounts.length > 0 && scopeAccounts.every((account) => selected.has(account.id))
   const scopePartial = !scopeSelected && scopeAccounts.some((account) => selected.has(account.id))
   function chooseViewMode(next: AccountViewMode) {
@@ -200,11 +190,13 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
           </select>
         </div>
       </div>
-      {!demo && (filteredBackupIds.length > 0 || selectedBackupIds.length > 0) ? <div className="account-batch-actions">
-        <button className="button secondary compact" type="button" disabled={!filteredBackupIds.length} aria-pressed={backupFilterSelected}
-          title="跨页选择当前筛选结果中已授权的账号" onClick={() => toggle(filteredBackupIds, !backupFilterSelected)}>
-          {backupFilterSelected ? '取消全选可备份账号' : '全选可备份账号'}
-        </button>
+      {!demo && (showBackupSelection || selectedBackupIds.length > 0) ? <div className="account-batch-actions">
+        {showBackupSelection ? <label className="backup-selection">
+          <TriCheckbox aria-label="选择全部筛选结果中的可备份账号" checked={backupFilterSelected}
+            indeterminate={!backupFilterSelected && filteredBackupIds.some((id) => selected.has(id))}
+            onChange={(event) => toggle(filteredBackupIds, event.target.checked)} />
+          可备份账号{filtered.length > scopeAccounts.length ? '（跨页）' : ''} · {filteredBackupIds.length}
+        </label> : null}
         {selectedBackupIds.length ? <button className="button secondary compact" type="button" onClick={() => setBackupIds(selectedBackupIds)}>
           <Download size={15} />批量备份 · {selectedBackupIds.length}
         </button> : null}

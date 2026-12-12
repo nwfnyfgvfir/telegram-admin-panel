@@ -1,8 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Check, Compass, Link2, Lock, Megaphone, MessageSquarePlus, Search, Users } from 'lucide-react'
+import { Check, Link2, Megaphone, Search, Users } from 'lucide-react'
 import { api, errorText, post, type Chat, type Notify } from './api'
 import { EntityPicker, type Choice } from './EntityPicker'
-import { ChatAvatar, Err, Modal } from './ui'
+import { ChatAvatar, Err } from './ui'
 
 type ContactRow = {
   user_id: number
@@ -13,7 +13,7 @@ type ContactRow = {
   is_bot: boolean
 }
 
-export function NewGroupModal({
+export function NewGroupPanel({
   path, onClose, onCreated, notify,
 }: {
   path: string; onClose: () => void; onCreated: (chat: Chat) => void; notify: Notify
@@ -76,63 +76,61 @@ export function NewGroupModal({
   }
 
   return (
-    <Modal title="新建群组" onClose={onClose}>
-      <form className="form" onSubmit={submit}>
-        <label>
-          群组名称
-          <input value={title} maxLength={128} required autoFocus placeholder="输入群组名称…" disabled={busy}
-            onChange={(event) => setTitle(event.target.value)} />
-        </label>
+<form className="form" onSubmit={submit}>
+      <label>
+        群组名称
+        <input value={title} maxLength={128} required autoFocus placeholder="输入群组名称…" disabled={busy}
+          onChange={(event) => setTitle(event.target.value)} />
+      </label>
 
-        <div className="native-field-block">
-          <div className="native-status-row">
-            <span className="native-field-label">选择初始成员</span>
-            <span className="member-role-badge admin">已选 {allSelectedIds.length} 人</span>
-          </div>
-          <div className="search-field">
-            <Search size={15} />
-            <input aria-label="筛选联系人" placeholder="搜索联系人…" value={query} disabled={busy}
-              onChange={(event) => setQuery(event.target.value)} />
-          </div>
-          {loading ? <p className="muted" style={{ fontSize: 12 }}>正在读取联系人…</p>
-            : contacts.length ? (
-              <div className="native-card-list" style={{ maxHeight: 220 }}>
-                {contacts.map((contact) => {
-                  const checked = selectedIds.has(contact.user_id)
-                  return (
-                    <button key={contact.user_id} type="button" className={`native-pick-row${checked ? ' active' : ''}`}
-                      disabled={busy} onClick={() => toggleMember(contact.user_id)}>
-                      <ChatAvatar path={path} name={contact.name} fileId={contact.photo_file_id} size="sm" />
-                      <span className="native-request-meta">
-                        <strong>{contact.name}</strong>
-                        <small>{contact.username ? `@${contact.username}` : contact.status_text || '联系人'}</small>
-                      </span>
-                      <span className={`native-check-circle${checked ? ' checked' : ''}`} aria-hidden="true">
-                        {checked ? <Check size={13} /> : null}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            ) : <p className="muted" style={{ fontSize: 12 }}>未找到匹配联系人，可通过下方搜索其他用户。</p>}
+      <div className="native-field-block">
+        <div className="native-status-row">
+          <span className="native-field-label">选择初始成员</span>
+          <span className="member-role-badge admin">已选 {allSelectedIds.length} 人</span>
         </div>
-
-        <EntityPicker path={path} kind="people" label="其他用户" value={extraUsers} multiple disabled={busy}
-          onChange={setExtraUsers} />
-
-        <Err message={error} />
-        <div className="modal-actions">
-          <button type="button" className="button secondary" disabled={busy} onClick={onClose}>取消</button>
-          <button type="submit" className="button primary" disabled={busy || !title.trim() || !allSelectedIds.length}>
-            <Users size={15} />{busy ? '创建中…' : '创建群组'}
-          </button>
+        <div className="search-field">
+          <Search size={15} />
+          <input aria-label="筛选联系人" placeholder="搜索联系人…" value={query} disabled={busy}
+            onChange={(event) => setQuery(event.target.value)} />
         </div>
-      </form>
-    </Modal>
+        {loading ? <p className="muted" style={{ fontSize: 12 }}>正在读取联系人…</p>
+          : contacts.length ? (
+            <div className="native-card-list" style={{ maxHeight: 220 }}>
+              {contacts.map((contact) => {
+                const checked = selectedIds.has(contact.user_id)
+                return (
+                  <button key={contact.user_id} type="button" className={`native-pick-row${checked ? ' active' : ''}`}
+                    disabled={busy} onClick={() => toggleMember(contact.user_id)}>
+                    <ChatAvatar path={path} name={contact.name} fileId={contact.photo_file_id} size="sm" />
+                    <span className="native-request-meta">
+                      <strong>{contact.name}</strong>
+                      <small>{contact.username ? `@${contact.username}` : contact.status_text || '联系人'}</small>
+                    </span>
+                    <span className={`native-check-circle${checked ? ' checked' : ''}`} aria-hidden="true">
+                      {checked ? <Check size={13} /> : null}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : <p className="muted" style={{ fontSize: 12 }}>未找到匹配联系人，可通过下方搜索其他用户。</p>}
+      </div>
+
+      <EntityPicker path={path} kind="people" label="其他用户" value={extraUsers} multiple disabled={busy}
+        onChange={setExtraUsers} />
+
+      <Err message={error} />
+      <div className="modal-actions">
+        <button type="button" className="button secondary" disabled={busy} onClick={onClose}>取消</button>
+        <button type="submit" className="button primary" disabled={busy || !title.trim() || !allSelectedIds.length}>
+          <Users size={15} />{busy ? '创建中…' : '创建群组'}
+        </button>
+      </div>
+    </form>
   )
 }
 
-export function NewChannelModal({
+export function NewChannelPanel({
   path, onClose, onCreated, notify,
 }: {
   path: string; onClose: () => void; onCreated: (chat: Chat) => void; notify: Notify
@@ -163,44 +161,42 @@ export function NewChannelModal({
   }
 
   return (
-    <Modal title={isChannel ? '新建频道' : '新建超级群组'} onClose={onClose}>
-      <form className="form" onSubmit={submit}>
-        <div className="native-field-block">
-          <span className="native-field-label">对话类型</span>
-          <div className="preset-pills" role="radiogroup" aria-label="对话类型">
-            <button type="button" role="radio" aria-checked={isChannel} className={`preset-pill${isChannel ? ' active' : ''}`}
-              disabled={busy} onClick={() => setIsChannel(true)}>
-              频道（单向广播）
-            </button>
-            <button type="button" role="radio" aria-checked={!isChannel} className={`preset-pill${!isChannel ? ' active' : ''}`}
-              disabled={busy} onClick={() => setIsChannel(false)}>
-              超级群组（多人讨论）
-            </button>
-          </div>
-        </div>
-        <label>
-          {isChannel ? '频道名称' : '超级群组名称'}
-          <input value={title} maxLength={128} required autoFocus placeholder={isChannel ? '输入频道名称…' : '输入超级群组名称…'}
-            disabled={busy} onChange={(event) => setTitle(event.target.value)} />
-        </label>
-        <label>
-          简介说明（可选）
-          <textarea rows={3} maxLength={255} value={description} placeholder="介绍内容与用途…" disabled={busy}
-            onChange={(event) => setDescription(event.target.value)} />
-        </label>
-        <Err message={error} />
-        <div className="modal-actions">
-          <button type="button" className="button secondary" disabled={busy} onClick={onClose}>取消</button>
-          <button type="submit" className="button primary" disabled={busy || !title.trim()}>
-            <Megaphone size={15} />{busy ? '创建中…' : isChannel ? '创建频道' : '创建超级群组'}
+<form className="form" onSubmit={submit}>
+      <div className="native-field-block">
+        <span className="native-field-label">对话类型</span>
+        <div className="preset-pills" role="radiogroup" aria-label="对话类型">
+          <button type="button" role="radio" aria-checked={isChannel} className={`preset-pill${isChannel ? ' active' : ''}`}
+            disabled={busy} onClick={() => setIsChannel(true)}>
+            频道（单向广播）
+          </button>
+          <button type="button" role="radio" aria-checked={!isChannel} className={`preset-pill${!isChannel ? ' active' : ''}`}
+            disabled={busy} onClick={() => setIsChannel(false)}>
+            超级群组（多人讨论）
           </button>
         </div>
-      </form>
-    </Modal>
+      </div>
+      <label>
+        {isChannel ? '频道名称' : '超级群组名称'}
+        <input value={title} maxLength={128} required autoFocus placeholder={isChannel ? '输入频道名称…' : '输入超级群组名称…'}
+          disabled={busy} onChange={(event) => setTitle(event.target.value)} />
+      </label>
+      <label>
+        简介说明（可选）
+        <textarea rows={3} maxLength={255} value={description} placeholder="介绍内容与用途…" disabled={busy}
+          onChange={(event) => setDescription(event.target.value)} />
+      </label>
+      <Err message={error} />
+      <div className="modal-actions">
+        <button type="button" className="button secondary" disabled={busy} onClick={onClose}>取消</button>
+        <button type="submit" className="button primary" disabled={busy || !title.trim()}>
+          <Megaphone size={15} />{busy ? '创建中…' : isChannel ? '创建频道' : '创建超级群组'}
+        </button>
+      </div>
+    </form>
   )
 }
 
-export type StartChatTab = 'direct' | 'secret' | 'public' | 'invite'
+type StartChatMode = 'new_direct' | 'new_secret' | 'public_chat' | 'join_invite'
 
 type InvitePreview = {
   title: string
@@ -208,12 +204,11 @@ type InvitePreview = {
   creates_join_request?: boolean
 }
 
-export function StartChatModal({
-  path, initialTab = 'direct', onClose, onOpenChat, notify,
+export function StartChatPanel({
+  path, mode, onClose, onOpenChat, notify,
 }: {
-  path: string; initialTab?: StartChatTab; onClose: () => void; onOpenChat: (chat: Chat) => void; notify: Notify
+  path: string; mode: StartChatMode; onClose: () => void; onOpenChat: (chat: Chat) => void; notify: Notify
 }) {
-  const [tab, setTab] = useState<StartChatTab>(initialTab)
   const [query, setQuery] = useState('')
   const [contacts, setContacts] = useState<ContactRow[]>([])
   const [loadingContacts, setLoadingContacts] = useState(false)
@@ -232,7 +227,7 @@ export function StartChatModal({
 
   useEffect(() => {
     setError('')
-    if (tab !== 'direct' && tab !== 'secret') return
+    if (mode !== 'new_direct' && mode !== 'new_secret') return
     const controller = new AbortController()
     setLoadingContacts(true)
     const params = new URLSearchParams()
@@ -241,17 +236,17 @@ export function StartChatModal({
       .then((res) => {
         if (controller.signal.aborted) return
         const rows = res.items ?? []
-        setContacts(tab === 'secret' ? rows.filter((item) => !item.is_bot) : rows)
+        setContacts(mode === 'new_secret' ? rows.filter((item) => !item.is_bot) : rows)
       })
       .catch((failure: unknown) => { if (!controller.signal.aborted) setError(errorText(failure)) })
       .finally(() => { if (!controller.signal.aborted) setLoadingContacts(false) })
     return () => controller.abort()
-  }, [path, query, tab])
+  }, [path, query, mode])
 
   useEffect(() => {
-    if (tab !== 'public') return
+    if (mode !== 'public_chat') return
     const q = username.trim().replace(/^@+/, '')
-    if (q.length < 2) { setPublicResults([]); return }
+    if (q.length < 2) { setPublicResults([]); setSearchingPublic(false); return }
     const controller = new AbortController()
     setSearchingPublic(true)
     const timer = window.setTimeout(() => {
@@ -261,7 +256,7 @@ export function StartChatModal({
         .finally(() => { if (!controller.signal.aborted) setSearchingPublic(false) })
     }, 220)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [path, tab, username])
+  }, [path, mode, username])
 
   async function openWithUser(userId: number, secret: boolean) {
     setBusy(true)
@@ -335,27 +330,12 @@ export function StartChatModal({
   }
 
   return (
-    <Modal title="发起新对话" onClose={onClose} wide>
-      <div className="native-tabs" role="tablist" aria-label="发起对话方式">
-        <button type="button" role="tab" aria-selected={tab === 'direct'} className={`native-tab${tab === 'direct' ? ' active' : ''}`} onClick={() => setTab('direct')}>
-          <MessageSquarePlus size={15} />发起私聊
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'secret'} className={`native-tab${tab === 'secret' ? ' active' : ''}`} onClick={() => setTab('secret')}>
-          <Lock size={15} />秘密聊天
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'public'} className={`native-tab${tab === 'public' ? ' active' : ''}`} onClick={() => setTab('public')}>
-          <Compass size={15} />公开搜索
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'invite'} className={`native-tab${tab === 'invite' ? ' active' : ''}`} onClick={() => setTab('invite')}>
-          <Link2 size={15} />邀请链接
-        </button>
-      </div>
-
+    <>
       <Err message={error} />
 
-      {tab === 'direct' || tab === 'secret' ? (
+      {mode === 'new_direct' || mode === 'new_secret' ? (
         <div className="form">
-          {tab === 'secret' ? (
+          {mode === 'new_secret' ? (
             <p className="muted" style={{ fontSize: 12.5 }}>秘密聊天使用端到端加密，仅保留在当前面板会话中。</p>
           ) : null}
           <div className="search-field">
@@ -368,29 +348,29 @@ export function StartChatModal({
               <div className="native-card-list">
                 {contacts.map((contact) => (
                   <button key={contact.user_id} type="button" className="native-pick-row" disabled={busy}
-                    onClick={() => void openWithUser(contact.user_id, tab === 'secret')}>
+                    onClick={() => void openWithUser(contact.user_id, mode === 'new_secret')}>
                     <ChatAvatar path={path} name={contact.name} fileId={contact.photo_file_id} size="sm" />
                     <span className="native-request-meta">
                       <strong>{contact.name}</strong>
                       <small>{contact.username ? `@${contact.username}` : contact.status_text || '联系人'}</small>
                     </span>
-                    <span className="member-role-badge">{tab === 'secret' ? '加密私聊' : '发消息'}</span>
+                    <span className="member-role-badge">{mode === 'new_secret' ? '加密私聊' : '发消息'}</span>
                   </button>
                 ))}
               </div>
             ) : <p className="muted">暂无匹配的联系人。</p>}
           <div className="native-inline-create" style={{ alignItems: 'flex-end' }}>
             <div style={{ flex: 1 }}>
-              <EntityPicker path={path} kind={tab === 'secret' ? 'people' : 'users'} label="其他用户"
+              <EntityPicker path={path} kind={mode === 'new_secret' ? 'people' : 'users'} label="其他用户"
                 value={otherUser} disabled={busy} onChange={setOtherUser} />
             </div>
             <button type="button" className="button primary compact" disabled={busy || !otherUser.length}
-              onClick={() => { if (otherUser[0]) void openWithUser(Number(otherUser[0].value), tab === 'secret') }}>
-              {tab === 'secret' ? '发起加密聊' : '打开私聊'}
+              onClick={() => { if (otherUser[0]) void openWithUser(Number(otherUser[0].value), mode === 'new_secret') }}>
+              {mode === 'new_secret' ? '发起加密聊' : '打开私聊'}
             </button>
           </div>
         </div>
-      ) : tab === 'public' ? (
+      ) : mode === 'public_chat' ? (
         <div className="form">
           <form className="native-inline-create" onSubmit={(event) => void openPublic(event)}>
             <div className="search-field" style={{ flex: 1 }}>
@@ -449,13 +429,13 @@ export function StartChatModal({
             </div>
           ) : (
             <div className="modal-actions">
-              <button type="button" className="button primary" disabled={busy || !inviteUrl.trim()} onClick={() => void joinInvite()}>
+              <button type="button" className="button primary" disabled={busy || checkingInvite || !inviteUrl.trim()} onClick={() => void joinInvite()}>
                 <Link2 size={15} />{busy ? '加入中…' : '直接通过链接加入'}
               </button>
             </div>
           )}
         </div>
       )}
-    </Modal>
+    </>
   )
 }

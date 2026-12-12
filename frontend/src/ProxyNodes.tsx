@@ -1,7 +1,7 @@
 import { useDeferredValue, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Pencil, Plus, Search, Trash2, Zap } from 'lucide-react'
 import { api, errorText, post, type Gateway, type Notify, type ProxyCheck, type ProxyNode, type Workspace } from './api'
-import { dateLabel, Empty, Err, ExitValue, Modal } from './ui'
+import { dateLabel, Empty, Err, ExitValue, Modal, TriCheckbox } from './ui'
 
 const PROTOCOL_LABELS: Record<string, string> = {
   vmess: 'VMess', vless: 'VLESS', 'vless-xhttp': 'VLESS + XHTTP', shadowsocks: 'Shadowsocks', trojan: 'Trojan', socks: 'SOCKS5',
@@ -160,9 +160,7 @@ export function ProxyNodes({ data, onChange, notify }: { data: Workspace; onChan
         <label className="search-field"><Search size={16} /><input aria-label="搜索节点" placeholder="节点名称、地址或协议"
           value={search} onChange={(event) => { setSearch(event.target.value); setSelected(new Set()) }} /></label>
       </div> : null}
-      {filtered.length || batchTotal ? <div className="node-batch-actions">
-        <button className="button secondary compact" type="button" disabled={!filtered.length} onClick={() =>
-          setSelected(new Set(allSelected ? [] : filtered.map((node) => node.id)))}>{allSelected ? '取消全选' : '全选'}</button>
+      {selectedIds.length || batchTotal ? <div className="node-batch-actions">
         {selectedIds.length ? <>
           <small className="muted">已选 {selectedIds.length} 个</small>
           <button className="button secondary compact" disabled={testing.size > 0} onClick={() => void checkNodes(selectedIds)}>
@@ -177,7 +175,9 @@ export function ProxyNodes({ data, onChange, notify }: { data: Workspace; onChan
         {batchTotal ? <small className="muted" role="status">已检测 {batchTotal - testing.size} / {batchTotal}</small> : null}
       </div> : null}
       {filtered.length ? <div className="table-scroll"><table className="node-table">
-        <thead><tr><th>节点</th><th>协议</th><th>出口 IP</th><th>延迟</th><th>账号绑定</th><th className="right">操作</th></tr></thead>
+        <thead><tr><th><span><TriCheckbox aria-label="选择全部筛选节点" checked={allSelected}
+          indeterminate={!allSelected && selectedIds.length > 0}
+          onChange={(event) => setSelected(new Set(event.target.checked ? filtered.map((node) => node.id) : []))} />节点</span></th><th>协议</th><th>出口 IP</th><th>延迟</th><th>账号绑定</th><th className="right">操作</th></tr></thead>
         <tbody>{filtered.map((node) => {
           const checkResult = checks[node.id] ?? node.check
           const pending = testing.has(node.id)

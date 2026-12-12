@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Crown, Gift, History, Sparkles } from 'lucide-react'
 import { api, errorText, post, type InvoiceSource, type PurchaseKind, type PurchaseQuote } from './api'
 import { EntityPicker, type Choice } from './EntityPicker'
-import { dateLabel, Err, Modal } from './ui'
+import { dateLabel, Err } from './ui'
 
 const options: Record<PurchaseKind, string> = { stars: '为自己购买 Stars', stars_gift: '赠送 Stars', premium_gift: '赠送 Premium' }
 
@@ -44,7 +44,39 @@ function txTypeLabel(kind?: string): string {
   return map[clean] ?? clean
 }
 
-export function PurchaseWindow({ path, onClose, onInvoice }: { path: string; onClose: () => void; onInvoice: (source: InvoiceSource) => void }) {
+type PriceOption = { star_count?: number; month_count?: number; currency: string; amount: number }
+
+function priceLabel({ currency, amount }: Pick<PriceOption, 'currency' | 'amount'>) {
+  if (currency === 'XTR') return `${amount} ★`
+  const formatter = new Intl.NumberFormat('zh-CN', { style: 'currency', currency })
+  return formatter.format(amount / 10 ** (formatter.resolvedOptions().maximumFractionDigits ?? 2))
+}
+
+function PriceList({ path, premium, onBuy }: { path: string; premium?: boolean; onBuy: () => void }) {
+  const [prices, setPrices] = useState<PriceOption[] | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    void api<{ options?: PriceOption[] }>(`${path}/actions/${premium ? 'premium_gifts' : 'star_options'}`, {
+      method: 'POST', body: '{}', signal: controller.signal,
+    }).then((data) => { if (!controller.signal.aborted) setPrices(data.options ?? []) })
+      .catch((failure) => { if (!controller.signal.aborted) setError(errorText(failure)) })
+    return () => controller.abort()
+  }, [path, premium])
+  return <div className="native-subcard form">
+    <div className="native-status-row">
+      <strong>{premium ? 'Premium 赠礼选项' : 'Stars 购买选项'}</strong>
+      <button type="button" className="button secondary compact" onClick={onBuy}>{premium ? '选择收礼人' : '购买 Stars'}</button>
+    </div>
+    {error ? <Err message={error} /> : !prices ? <p role="status">正在读取价格…</p> : !prices.length ? <p className="muted">暂无可用选项</p>
+      : prices.map((item, index) => <div className="native-status-row" key={index}>
+        <span>{premium ? `${item.month_count} 个月` : `${item.star_count} Stars`}</span>
+        <strong>{priceLabel(item)}</strong>
+      </div>)}
+  </div>
+}
+
+export function PurchaseWindow({ path, onInvoice }: { path: string; onInvoice: (source: InvoiceSource) => void }) {
   const [tab, setTab] = useState<'buy' | 'stars' | 'gifts' | 'premium'>('buy')
   const [kind, setKind] = useState<PurchaseKind>('stars')
   const [recipient, setRecipient] = useState<Choice[]>([])
@@ -63,7 +95,12 @@ export function PurchaseWindow({ path, onClose, onInvoice }: { path: string; onC
   const [premiumText, setPremiumText] = useState('')
   const [premiumFeatures, setPremiumFeatures] = useState<string[]>([])
 
-  function reset() { setQuotes(null); setError('') }
+  function reset() { setQuotes(null); setError(''); setDemo(false) }
+  function buy(next: PurchaseKind) {
+    reset()
+    setKind(next)
+    setTab('buy')
+  }
 
   useEffect(() => {
     setError('')
@@ -92,6 +129,8 @@ export function PurchaseWindow({ path, onClose, onInvoice }: { path: string; onC
         api<{ features?: { '@type'?: string }[] }>(`${path}/actions/premium_features`, { method: 'POST', body: JSON.stringify({ values: {} }), signal: controller.signal }),
       ]).then(([stateRes, featRes]) => {
         if (controller.signal.aborted) return
+        if (stateRes.status === 'rejected') setError(errorText(stateRes.reason))
+        else if (featRes.status === 'rejected') setError(errorText(featRes.reason))
         if (stateRes.status === 'fulfilled') {
           const st = stateRes.value.state
           setPremiumText(typeof st === 'string' ? st : st?.text || 'Telegram Premium')
@@ -126,18 +165,18 @@ export function PurchaseWindow({ path, onClose, onInvoice }: { path: string; onC
     finally { setBusy(false) }
   }
 
-  return <Modal title="购买与赠礼" onClose={onClose} wide>
+  return <>
     <div className="native-tabs" role="tablist" aria-label="Stars 与 Premium">
-      <button type="button" role="tab" aria-selected={tab === 'buy'} className={`native-tab${tab === 'buy' ? ' active' : ''}`} onClick={() => setTab('buy')}>
+      <button type="button" role="tab" disabled={busy} aria-selected={tab === 'buy'} className={`native-tab${tab === 'buy' ? ' active' : ''}`} onClick={() => setTab('buy')}>
         <Sparkles size={15} />购买与赠礼
       </button>
-      <button type="button" role="tab" aria-selected={tab === 'stars'} className={`native-tab${tab === 'stars' ? ' active' : ''}`} onClick={() => setTab('stars')}>
+      <button type="button" role="tab" disabled={busy} aria-selected={tab === 'stars'} className={`native-tab${tab === 'stars' ? ' active' : ''}`} onClick={() => setTab('stars')}>
         <History size={15} />Stars 流水
       </button>
-      <button type="button" role="tab" aria-selected={tab === 'gifts'} className={`native-tab${tab === 'gifts' ? ' active' : ''}`} onClick={() => setTab('gifts')}>
+      <button type="button" role="tab" disabled={busy} aria-selected={tab === 'gifts'} className={`native-tab${tab === 'gifts' ? ' active' : ''}`} onClick={() => setTab('gifts')}>
         <Gift size={15} />礼物目录
       </button>
-      <button type="button" role="tab" aria-selected={tab === 'premium'} className={`native-tab${tab === 'premium' ? ' active' : ''}`} onClick={() => setTab('premium')}>
+      <button type="button" role="tab" disabled={busy} aria-selected={tab === 'premium'} className={`native-tab${tab === 'premium' ? ' active' : ''}`} onClick={() => setTab('premium')}>
         <Crown size={15} />Premium 权益
       </button>
     </div>
@@ -156,11 +195,9 @@ export function PurchaseWindow({ path, onClose, onInvoice }: { path: string; onC
         </form>
         {demo ? <p className="state-note">演示报价仅供预览。</p> : null}
         {quotes?.length ? <div className="story-controls">{quotes.map((quote) => {
-          const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: quote.currency });
-          const price = currency.format(quote.amount / 10 ** (currency.resolvedOptions().maximumFractionDigits ?? 2))
           const label = kind === 'premium_gift' ? `${quote.quantity} 个月` : `${quote.quantity} Stars`
           return <button key={`${quote.quantity}:${quote.currency}:${quote.amount}`} className="button secondary compact" disabled={demo}
-            onClick={() => onInvoice({ purchase: { ...quote, kind, recipient: kind === 'stars' ? undefined : Number(recipient[0].value), text } })}>{label} · {price}</button>
+            onClick={() => onInvoice({ purchase: { ...quote, kind, recipient: kind === 'stars' ? undefined : Number(recipient[0].value), text } })}>{label} · {priceLabel(quote)}</button>
         })}</div> : quotes ? <p className="muted">Telegram 暂未返回可购买的选项。</p> : null}
       </>
     ) : tab === 'stars' ? (
@@ -174,6 +211,7 @@ export function PurchaseWindow({ path, onClose, onInvoice }: { path: string; onC
             </div>
           </div>
         ) : null}
+        <PriceList path={path} onBuy={() => buy('stars')} />
         {loadingTab && !transactions.length ? <p className="muted">正在读取 Stars 交易流水…</p>
           : !transactions.length ? <p className="muted">暂无 Stars 交易记录。</p>
           : (
@@ -219,6 +257,7 @@ export function PurchaseWindow({ path, onClose, onInvoice }: { path: string; onC
         {loadingTab ? <p className="muted">正在读取 Premium 信息…</p> : (
           <>
             {premiumText ? <div className="native-subcard"><p style={{ fontSize: 13.5 }}>{premiumText}</p></div> : null}
+            <PriceList path={path} premium onBuy={() => buy('premium_gift')} />
             {premiumFeatures.length ? (
               <div className="native-card-list">
                 {premiumFeatures.map((feat) => (
@@ -233,5 +272,5 @@ export function PurchaseWindow({ path, onClose, onInvoice }: { path: string; onC
         )}
       </div>
     )}
-  </Modal>
+  </>
 }
