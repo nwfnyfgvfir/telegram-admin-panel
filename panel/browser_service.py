@@ -102,6 +102,8 @@ class PageSession:
         self.frames: asyncio.Queue = asyncio.Queue(maxsize=1)
         self.notices: asyncio.Queue = asyncio.Queue(maxsize=64)
         self.downloads: dict[str, tuple[Path, str]] = {}
+        self.download_busy = False
+        self.download_bytes = 0
         self.temporary = None
         self.frames_task = None
         self.notice_task = None
@@ -146,6 +148,7 @@ class PageSession:
         self.temporary = tempfile.TemporaryDirectory(prefix="telegram-page-")
         self.playwright = await async_playwright().start()
         self.browser = await self.playwright.chromium.launch(
+            downloads_path=str(Path(self.temporary.name) / "incoming"),
             headless=True, chromium_sandbox=os.name == "posix",
             proxy={"server": f"socks5://127.0.0.1:{port}", "bypass": "<-loopback>"},
             args=["--disable-quic", "--disable-background-networking", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
@@ -453,15 +456,46 @@ class PageSession:
         )
 
     async def download(self, download) -> None:
+        if self.download_busy or len(self.downloads) >= 10 or self.download_bytes >= 128 * 1024**2:
+            await download.cancel()
+            await download.delete()
+            self.notice("error", message="请等待下载完成，或关闭页面后重新下载")
+            return
+        self.download_busy = True
         download_id = uuid.uuid4().hex
         name = Path(download.suggested_filename.replace("\\", "/")).name[:160] or "download"
         path = Path(self.temporary.name) / download_id
         try:
-            await download.save_as(path)
+            async with asyncio.timeout(120):
+                incoming = path.parent / "incoming"
+                pending = asyncio.create_task(download.path())
+                try:
+                    while not pending.done():
+                        with contextlib.suppress(FileNotFoundError):
+                            if sum(p.stat().st_size for p in incoming.iterdir()) > 64 * 1024**2:
+                                self.notice("error", message="下载超过单文件 64 MiB 上限")
+                                return
+                        await asyncio.wait({pending}, timeout=0.25)
+                    source = pending.result()
+                finally:
+                    if not pending.done():
+                        pending.cancel()
+                        await asyncio.gather(pending, return_exceptions=True)
+                size = source.stat().st_size
+                if size > 64 * 1024**2 or self.download_bytes + size > 128 * 1024**2:
+                    self.notice("error", message="下载超过单文件 64 MiB 或单页面 128 MiB 上限")
+                    return
+                await download.save_as(path)
+            self.download_bytes += size
             self.downloads[download_id] = (path, name)
             self.notice("download", id=download_id, name=name)
         except Exception:
             self.notice("error", message="网页文件下载失败")
+        finally:
+            with contextlib.suppress(Exception):
+                await download.cancel()
+                await download.delete()
+            self.download_busy = False
 
     async def input(self, message: dict) -> None:
         if self.page is None:

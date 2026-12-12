@@ -1,6 +1,8 @@
 import logging
 import os
 import sys
+from pathlib import Path
+from ipaddress import IPv4Address
 from copy import deepcopy
 
 import uvicorn
@@ -24,7 +26,18 @@ def logging_config(full_access: bool) -> dict:
     return config
 
 
+def trusted_gateway():
+    if os.environ.get("PANEL_HOST_PROXY") != "1":
+        return None
+    for line in Path("/proc/net/route").read_text().splitlines()[1:]:
+        fields = line.split()
+        if fields[1] == "00000000" and fields[2] != "00000000":
+            return str(IPv4Address(bytes.fromhex(fields[2])[::-1]))
+    raise RuntimeError("Cannot determine the Docker host gateway")
+
+
 if __name__ == "__main__":
     target, port = sys.argv[1:]
-    uvicorn.run(target, host="0.0.0.0", port=int(port), proxy_headers=False,
+    gateway = trusted_gateway()
+    uvicorn.run(target, host="0.0.0.0", port=int(port), proxy_headers=bool(gateway), forwarded_allow_ips=gateway,
                 log_config=logging_config(full_access=os.environ.get("PANEL_ACCESS_LOGS") == "1"))

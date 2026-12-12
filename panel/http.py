@@ -43,6 +43,7 @@ class Input(BaseModel):
 
 
 class Login(Input):
+    code: str = Field(default="", max_length=6)
     username: str = Field(max_length=80)
     password: str = Field(max_length=200)
 

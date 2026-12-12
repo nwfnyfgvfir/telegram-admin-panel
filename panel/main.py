@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
 from panel import __version__
+from panel.admin_security import AdminSecurity, router as security_router
 from panel.account_backups import router as account_backup_router
 from panel.choices import router as choices_router
 from panel.config import Settings
@@ -43,6 +44,7 @@ class Panel:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.store = Store(settings.data, settings.master_key)
+        self.security = AdminSecurity(self.store, settings)
         self.broker = Broker(self.store)
         self.remote = RemoteRuntime(settings)
         if settings.mode == "demo":
@@ -225,6 +227,7 @@ async def current_session(request: Request):
     token = request.cookies.get(COOKIE, "")
     return {
         "authenticated": panel.store.session_valid(token),
+        "totp": panel.security.enabled(),
         "demo": panel.settings.mode == "demo",
         "username": panel.settings.username if panel.store.session_valid(token) else None,
     }
@@ -246,12 +249,14 @@ async def login(request: Request, response: Response, body: Login):
         raise HTTPException(429, "登录尝试过多，请稍后再试")
     valid_user = hmac.compare_digest(body.username.encode(), settings.username.encode())
     valid_password = hmac.compare_digest(body.password.encode(), settings.password.encode())
-    if not valid_user or not valid_password:
+    if not valid_user or not valid_password or not panel.security.check(body.code):
         history.append(now)
-        raise HTTPException(401, "用户名或密码错误")
+        panel.security.record(request, "failure")
+        raise HTTPException(401, "用户名、密码或动态验证码错误")
     panel.login_attempts.pop(source, None)
     token = secrets.token_urlsafe(32)
     panel.store.put_session(token, SESSION_TTL)
+    panel.security.record(request, "login", token)
     response.set_cookie(COOKIE, token, max_age=SESSION_TTL, secure=settings.secure_cookies, httponly=True, samesite="strict")
     return {"authenticated": True, "username": settings.username, "demo": settings.mode == "demo"}
 
@@ -260,6 +265,7 @@ async def login(request: Request, response: Response, body: Login):
 async def logout(request: Request, response: Response):
     panel = request.app.state.panel
     panel.store.drop_session(request.cookies.get(COOKIE, ""))
+    panel.security.record(request, "logout")
     response.delete_cookie(COOKIE, secure=panel.settings.secure_cookies, httponly=True, samesite="strict")
     return {"authenticated": False}
 
@@ -516,6 +522,7 @@ async def remove_account(request: Request, account: AccountId):
 
 
 app.include_router(api)
+app.include_router(security_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(account_backup_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(telegram_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(choices_router, prefix="/api", dependencies=[Depends(session)])

@@ -73,7 +73,7 @@ chmod 600 .env
 
 ```dotenv
 # 预构建 GHCR 镜像地址与版本标签
-PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.16
+PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.17
 
 # 对外访问的 HTTPS 域名（不要加 https://，也不要带路径；如使用非 443 端口写 panel.example.com:8443）
 # 必须与 Nginx 的对外访问地址一致，否则登录和 WebSocket 会因 Origin 校验被拒
@@ -139,55 +139,65 @@ curl http://127.0.0.1:8000/api/health
 
 ### 4. 配置外部 Nginx HTTPS 反向代理
 
+下方配置与 [deploy/nginx.conf.template](deploy/nginx.conf.template) 一致。迁移时在 Nginx 的 `http` 块内引入一次，替换域名、两处证书路径和全部三处上游地址。示例使用同机 Nginx 直接接收访问，覆盖客户端传入的转发头。若另有 CDN，需先在 Nginx 中仅信任实际 CDN 的来源地址。登录按来源地址限制为每分钟 6 次，可额外突发 5 次。该站点关闭访问日志，避免记录搜索词。
+
 创建站点配置（例如 `/etc/nginx/conf.d/telegram-admin-panel.conf`），按实际情况替换域名、证书路径与 `127.0.0.1:8000`（若修改了 `PANEL_BIND`）：
 
 ```nginx
-# 同时兼容 WebSocket（隔离浏览器实时画面）与 HTTP/1.1 长连接（SSE 事件流）
-map $http_upgrade $connection_upgrade {
+map $http_upgrade $tgpanel_ws_connection {
     default upgrade;
     ''      '';
 }
+map $request_method $tgpanel_login_ip {
+    default "";
+    POST    $binary_remote_addr;
+}
+limit_req_zone $tgpanel_login_ip zone=tgpanel_login:10m rate=6r/m;
 
 server {
     listen 80;
-    listen [::]:80;
     server_name panel.example.com;
-
-    return 301 https://$host$request_uri;
+    return 301 https://panel.example.com$request_uri;
 }
 
 server {
     listen 443 ssl http2;
-    listen [::]:443 ssl http2;
     server_name panel.example.com;
-
-    ssl_certificate     /etc/letsencrypt/live/panel.example.com/fullchain.pem;
+    ssl_certificate /etc/letsencrypt/live/panel.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/panel.example.com/privkey.pem;
-    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:MozSSL:10m;
+    ssl_session_tickets off;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384;
+    ssl_prefer_server_ciphers off;
 
-    # 放开请求体大小限制（前端默认按 4 MiB 分片上传，Nginx 默认 1m 会报 413；上限由面板 PANEL_UPLOAD_LIMIT_MIB 控制）
-    client_max_body_size 0;
+    access_log off;
+    client_max_body_size 8m;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $tgpanel_ws_connection;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
 
+    location = /api/session {
+        client_max_body_size 16k;
+        limit_req zone=tgpanel_login burst=5 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:8000;
+    }
+    location = /api/accounts/restore-login {
+        client_max_body_size 48m;
+        proxy_pass http://127.0.0.1:8000;
+    }
     location / {
         proxy_pass http://127.0.0.1:8000;
-        proxy_http_version 1.1;
-
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-
-        # 支持隔离浏览器 WebSocket (/api/accounts/.../web/.../stream)
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-
-        # 关闭响应与请求缓冲，保证 SSE 事件流 (/events)、大文件流式下载与分片上传实时透传
-        proxy_buffering off;
-        proxy_request_buffering off;
-
-        # 延长长连接超时，避免 SSE 与隔离浏览器 WebSocket 空闲 60 秒后被断开
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
     }
 }
 ```
@@ -203,9 +213,13 @@ curl https://panel.example.com/api/health
 > **Nginx 配置要点**：
 > - 务必启用 **HTTPS**（正式模式下登录 Cookie 带有 `Secure` 标记，纯 HTTP 登录无法写入 Cookie）。
 > - `PANEL_DOMAIN` 必须与浏览器实际访问的 `https://<host>` 完全一致（若 Nginx 使用非 443 端口，例如 `https://panel.example.com:8443`，则 `PANEL_DOMAIN=panel.example.com:8443`）。
-> - 切勿省略 `client_max_body_size`（否则 4 MiB 分片上传会被 Nginx 拦截报 413）、`proxy_buffering off`（否则 SSE 实时消息延迟）以及 `Upgrade`/`Connection` 头（否则隔离浏览器无法连接 WebSocket）。
+> - 登录限制 16 KiB，普通请求 8 MiB（含 4 MiB 文件分片），还原备份 48 MiB。
 
 ### 5. 首次登录、配置 Resin 与接入 Telegram 账号
+
+正式环境登录后，点击顶部盾牌「登录安全」，输入面板密码生成二维码，5 分钟内扫码并输入 6 位动态码。确认前请离线保存绑定密钥，确认后其他面板设备会退出。同一个验证码不能重复使用。此处也可以撤销单台或全部设备，查看最近 30 条记录（数据库保留最近 200 条，含 IP 和浏览器信息）。首次使用本版或更改管理员账号、密码后，需要重新登录管理面板，不会注销 Telegram。
+
+Compose 按同机 Nginx 部署，面板仅信任默认网关转发的客户端地址。面板、Telegram、浏览器容器分别限制为 1、2、2 GiB 内存和 1.5、2、2 核 CPU。浏览器临时目录上限 512 MiB，网页下载每页最多 10 个、累计 128 MiB，单文件最多 64 MiB，超时 120 秒。这些限制不适用于 Telegram 消息附件。请按主机容量和并发量调整 Compose。
 
 1. **登录管理面板**：浏览器打开 `https://<你的 PANEL_DOMAIN>`，使用 `.env` 中的 `PANEL_ADMIN_USERNAME` 与 `PANEL_ADMIN_PASSWORD` 登录。
 2. **配置代理出口**：
@@ -249,11 +263,11 @@ conda run -n telegram-admin-panel docker compose ps
 
 | 变量名 | 必填 | 格式与校验要求 | 说明与注意事项 |
 | --- | --- | --- | --- |
-| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.16` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
+| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.17` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
 | `PANEL_DOMAIN` | 是 | 对外 HTTPS 主机名（如 `panel.example.com` 或 `panel.example.com:8443`） | 生成 `PANEL_PUBLIC_ORIGIN=https://<PANEL_DOMAIN>` 用于 Origin 校验与 Web Push。必须与外部 Nginx 对外地址一致，**不要**加 `https://` 或路径 |
 | `PANEL_BIND` | 否 | `<IP>:<端口>`（默认 `127.0.0.1:8000`） | `panel` 容器映射到宿主机的监听地址。默认仅监听本机回环供本机 Nginx 反代；如端口冲突可改为 `127.0.0.1:8080` |
 | `PANEL_ADMIN_USERNAME` | 否 | 字符串（默认 `admin`） | 面板管理员登录用户名 |
-| `PANEL_ADMIN_PASSWORD` | 是 | 字符串，**至少 12 个字符** | 面板管理员登录密码；修改后重启 `panel` 生效 |
+| `PANEL_ADMIN_PASSWORD` | 是 | 字符串，**至少 12 个字符** | 修改后执行 `docker compose up -d panel` 重新创建面板，所有旧面板会话失效 |
 | `PANEL_MASTER_KEY` | 否（留空自动生成） | **32 字节** URL-safe Base64（44 字符，仅含字母、数字、`-`、`_`、`=`） | **全局加密主密钥**。加密库内 Resin 令牌、节点连接配置与推送订阅，并派生各账号 TDLib 数据库密钥、隔离浏览器密钥、SOCKS5 中继密码和 VAPID 密钥。留空时保存到宿主机的 `data/panel-data/master.key`。**启用后不可丢失或随意更改** |
 | `PANEL_INTERNAL_TOKEN` | 否（留空自动生成） | 高强度随机字符串，**至少 32 个字符** | **容器间内部鉴权令牌**（`panel` 调用 `telegram`/`browser` 的 `Bearer` 密钥）。留空时保存到宿主机的 `data/internal-auth/internal.token`（两个工作容器只读挂载）。不参与磁盘加密，**可随时轮换** |
 | `TG_API_ID` | 是 | 纯数字整数 | Telegram 开发者应用的 `api_id`，从 [my.telegram.org/apps](https://my.telegram.org/apps) 获取 |
@@ -273,12 +287,12 @@ conda run -n telegram-admin-panel docker compose ps
 ### 发布新版本镜像
 
 ```bash
-git tag v0.1.16
-git push origin v0.1.16
+git tag v0.1.17
+git push origin v0.1.17
 ```
 
 推送后工作流会自动生成并推送以下标签：
-- 稳定语义化版本（如 `v0.1.16`）：同时推送 `v0.1.16`、`0.1.16`、`0.1` 与 `latest`；
+- 稳定语义化版本（如 `v0.1.17`）：同时推送 `v0.1.17`、`0.1.17`、`0.1` 与 `latest`；
 - 预发布版本（如 `v0.1.0-rc.1`）：推送 `v0.1.0-rc.1` 与 `0.1.0-rc.1`（不覆盖 `latest`）；
 - 也可在 GitHub 仓库的 **Actions → Publish Docker image to GHCR** 页面点击 **Run workflow** 手动触发构建（生成 `sha-<commit>` 标签）。
 
@@ -302,6 +316,8 @@ git push origin v0.1.16
   ```
 
 ### 备份与恢复要点
+
+如果 `PANEL_IMAGE` 指向本地构建的加固镜像，迁移时一并保存镜像。在原机执行 `docker image save -o panel-image.tar <实际镜像名:标签>`，在目标机执行 `docker image load -i panel-image.tar`，保持镜像名和标签不变，跳过拉取远程镜像的步骤。单独迁移 HTTPS 证书和私钥，按上面的 Nginx 模板替换部署参数并验证。不要把包含密钥的备份上传到代码仓库。
 
 在 **「账号设置 → 备份登录凭据」** 可下载单个账号的加密 `.tgbackup` 文件。面板会短暂断开该账号以读取 TDLib 登录库。备份需要管理员密码和单独的备份密码。
 
@@ -335,7 +351,7 @@ docker compose start panel telegram browser
   1. 检查是否通过 **HTTPS** 访问（正式模式 Cookie 带 `Secure`，HTTP 下浏览器不会保存）；
   2. 检查 `.env` 中的 `PANEL_DOMAIN` 是否与浏览器地址栏的域名（及非 443 端口）完全一致。
 - **上传文件报 413 或隔离浏览器无法打开画面 / 实时消息不刷新**：
-  对照上方 Nginx 示例确认已配置 `client_max_body_size 0`、`proxy_buffering off`、`proxy_request_buffering off`、`proxy_read_timeout 3600s` 以及 `Upgrade`/`Connection` 头。
+  对照上方 Nginx 示例检查分路径请求上限、`proxy_buffering off`、`proxy_request_buffering off`、`proxy_read_timeout 3600s` 以及 `Upgrade`/`Connection` 头。
 - **启动报 `PANEL_MASTER_KEY must encode 32 bytes in URL-safe Base64`**：
   手动填写的密钥格式或长度不对（例如漏了末尾 `=`、包含 `+`/`/` 或多余空格）。请留空让容器自动生成，或使用上文命令重新生成。
 - **启动报 `Set a 12+ character administrator password`**：

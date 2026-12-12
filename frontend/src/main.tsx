@@ -4,6 +4,7 @@ import { Activity, ArrowRight, ArrowUpRight, Cable, CheckCircle2, ChevronRight, 
 import { Accounts, AccountEditor } from './Accounts'
 import { Gateways } from './Gateways'
 import { NotificationControl } from './NotificationControl'
+import { AdminSecurity } from './AdminSecurity'
 import { ProxyNodes } from './ProxyNodes'
 import { ThemeControl, useTheme } from './ThemeControl'
 import { api, errorText, post, type Account, type Notify, type Session, type Workspace } from './api'
@@ -49,7 +50,7 @@ function SignIn({ demo, onSignIn }: { demo: boolean; onSignIn: (session: Session
     setBusy(true)
     setError('')
     try {
-      onSignIn(await post<Session>('/session', { username: fields.get('username'), password: fields.get('password') }))
+      onSignIn(await post<Session>('/session', { username: fields.get('username'), password: fields.get('password'), code: fields.get('code') ?? '' }))
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
@@ -58,6 +59,7 @@ function SignIn({ demo, onSignIn }: { demo: boolean; onSignIn: (session: Session
       <form className="form" onSubmit={authenticate}>
         <label>用户名<input name="username" autoComplete="username" required autoFocus defaultValue={demo ? 'admin' : undefined} /></label>
         <label>密码<input name="password" type="password" autoComplete="current-password" required defaultValue={demo ? 'demo-workspace' : undefined} /></label>
+        {!demo && <label>动态验证码（已开启两步验证时必填）<input name="code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} pattern="[0-9]{6}" /></label>}
         <Err message={error} /><button className="button primary" disabled={busy}>{busy ? '登录中…' : '登录'}<ArrowRight size={17} /></button>
       </form></div></div></main>
 }
@@ -210,6 +212,7 @@ function App() {
           {data?.version ? <span className="app-version" title="面板版本">v{data.version}</span> : null}
         </div>
         <div className="top-actions">
+          {!session.demo && <AdminSecurity />}
           <a className="icon-button" href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer"
             aria-label="GitHub 仓库" title="GitHub 仓库"><GitHubIcon size={17} /></a>
           <button className="icon-button" aria-label="刷新工作台" title="刷新工作台" onClick={() => void refresh()}><RefreshCw size={17} /></button>
