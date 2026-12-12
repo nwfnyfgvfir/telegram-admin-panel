@@ -495,6 +495,7 @@ async def get_chat_info(request: Request, account: AccountId, chat_id: int):
             usernames = (sg.get("usernames") or {}).get("active_usernames") or []
             info["username"] = usernames[0] if usernames else None
             info["member_count"] = sg.get("member_count")
+            info["is_forum"] = bool(sg.get("is_forum"))
             info["is_verified"] = bool((sg.get("verification_status") or {}).get("is_verified") or sg.get("is_verified"))
             sg_status = (sg.get("status") or {}).get("@type", "")
             if sg_status in {"chatMemberStatusLeft", "chatMemberStatusBanned"}:

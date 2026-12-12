@@ -790,12 +790,17 @@ class DemoRuntime:
             query = body.get("query", "").casefold()
             return {"user_ids": [ident for ident in contacts
                                  if not query or any(query in field.casefold() for field in DEMO_USERS.get(ident, ("", "", False))[:2])]}
-        if method in {"searchChatMembers", "getChatAdministrators", "setChatMemberStatus", "addChatMember"}:
+        if method in {"searchChatMembers", "getChatAdministrators", "getChatMember", "setChatMemberStatus", "addChatMember"}:
             statuses = self.chat_member_statuses.setdefault(chat_key, {
                 202: {"@type": "chatMemberStatusAdministrator", "custom_title": "管理员",
                       "rights": {"can_change_info": True, "can_delete_messages": True, "can_invite_users": True, "can_pin_messages": True}},
                 205: {"@type": "chatMemberStatusMember"},
             })
+            if method == "getChatMember":
+                uid = body["member_id"]["user_id"]
+                if uid not in statuses:
+                    raise HTTPException(404, "找不到该成员")
+                return {"member_id": body["member_id"], "status": statuses[uid]}
             if method == "setChatMemberStatus":
                 uid = (body.get("member_id") or {}).get("user_id")
                 status = body.get("status") or {"@type": "chatMemberStatusMember"}

@@ -14,7 +14,7 @@ import { NewChannelPanel, NewGroupPanel, StartChatPanel } from './CreateChatModa
 import { LoginDevices } from './LoginDevices'
 import { PurchaseWindow } from './PurchaseWindow'
 import { StoryLibrary } from './StoryLibrary'
-import { Avatar, Dialog } from './ui'
+import { ChatAvatar, Dialog } from './ui'
 import './AccountTools.css'
 
 // Search also covers the individual operations that now live inside each page.
@@ -106,7 +106,7 @@ export function AccountTools({ path, account, initial, folders, chatId, onFolder
     <div className={`account-workspace${page === 'all' ? ' at-menu' : ''}`}>
       <aside className="account-menu">
         <header>
-          <Avatar name={account.name} circle />
+          <ChatAvatar path={`/accounts/${account.id}`} name={account.name} fileId={account.photo_file_id} size="sm" />
           <div><h2>Telegram 工具</h2><small>{account.name}</small></div>
           {close}
         </header>

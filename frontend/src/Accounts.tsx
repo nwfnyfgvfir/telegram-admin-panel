@@ -1,9 +1,9 @@
 import { Fragment, useDeferredValue, useEffect, useRef, useState, type FormEvent } from 'react'
-import { Activity, ArrowUpRight, Check, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, CirclePlus, Download, Folder, FolderOpen, Layers3, List, Plus, Radio, Search, Server, Settings2, Upload } from 'lucide-react'
+import { Activity, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, CirclePlus, Copy, Download, Fingerprint, Folder, FolderOpen, Layers3, List, Plus, Radio, Search, Server, Settings2, Upload } from 'lucide-react'
 import { AccountLoginBackup } from './AccountLoginBackup'
 import { api, errorText, patch, post, type Account, type AccountDetail, type Egress, type Gateway, type Notify, type ProxyNode, type Workspace } from './api'
 import { proxyBindings, ProxySelect } from './ProxyNodes'
-import { Avatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill, TriCheckbox } from './ui'
+import { ChatAvatar, dateLabel, Empty, Err, ExitValue, Modal, StatusPill, TriCheckbox } from './ui'
 
 const PAGE_SIZE = 8
 const VIEW_MODE_KEY = 'telegram-panel-accounts-view'
@@ -121,7 +121,7 @@ export function Accounts({ data, demo, onOpen, onDetails, onNew, onChange, notif
     return <tr key={account.id} className={selected.has(account.id) ? 'account-row-selected' : undefined}>
       <td><div className="selectable-profile"><input aria-label={`选择${account.name}`} type="checkbox" checked={selected.has(account.id)}
         onChange={(event) => toggle([account.id], event.target.checked)} /><button className="profile-cell" onClick={() => onDetails(account)}>
-        <Avatar name={account.name} /><span><strong>{account.name}</strong><small>{account.username ? `@${account.username}` : account.telegram_name || (account.telegram_id ? '已授权' : '尚未授权')}</small></span>
+        <ChatAvatar path={`/accounts/${account.id}`} name={account.name} fileId={account.photo_file_id} size="sm" /><span><strong>{account.name}</strong><small>{account.username ? `@${account.username}` : account.telegram_name || (account.telegram_id ? '已授权' : '尚未授权')}</small></span>
       </button></div></td>
       {showGroupColumn ? <td data-empty={!account.grouping}>{account.grouping ? <span className="group-tag">{account.grouping}</span> : <span className="muted">—</span>}</td> : null}
       <td className="account-status-cell"><StatusPill status={account.status} />{account.pinned ? <span className="resident" title="常驻"><Radio size={13} /></span> : null}</td>
@@ -306,6 +306,12 @@ function Metric({ icon, name, value, note, tone = '' }: { icon: React.ReactNode;
 const deviceSources = { tdlib: '当前 TDLib 会话', persisted: '已持久化账号指纹', demo: '演示会话（已持久化指纹）' }
 
 function AccountIdentity({ account }: { account: Account }) {
+  const [copyStatus, setCopyStatus] = useState<{ label: string; ok: boolean }>()
+  useEffect(() => {
+    if (!copyStatus) return
+    const timer = window.setTimeout(() => setCopyStatus(undefined), 2000)
+    return () => window.clearTimeout(timer)
+  }, [copyStatus])
   const [detail, setDetail] = useState<AccountDetail | null>(null)
   const [error, setError] = useState('')
   const { id, status, telegram_id: recordedUser } = account
@@ -328,8 +334,21 @@ function AccountIdentity({ account }: { account: Account }) {
   const device = detail?.device
   const telegramId = detail ? detail.telegram_id : recordedUser
   const identity = detail ?? account
+  function identifier(label: string, value: string) {
+    return <div><dt>{label}</dt><dd>
+      <code>{value}</code>
+      <button type="button" className="icon-button" aria-label={`复制${label}`} title={`复制${label}`} onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value)
+          setCopyStatus({ label, ok: true })
+        } catch { setCopyStatus({ label, ok: false }) }
+      }}>{copyStatus?.label === label && copyStatus.ok ? <Check size={16} /> : <Copy size={14} />}</button>
+    </dd></div>
+  }
   return <section className="account-identity" aria-label="账号详情">
-    <h3>账号详情</h3>
+    <div className="identity-heading"><h3>账号详情</h3>
+      {device ? <small>{deviceSources[device.source]}</small> : null}
+    </div>
     <dl className="account-facts">
       <div><dt>Telegram 昵称</dt><dd>{identity.telegram_name || (telegramId ? account.name : '待授权')}</dd></div>
       {identity.username ? <div><dt>Telegram 用户名</dt><dd>@{identity.username.replace(/^@/, '')}</dd></div> : null}
@@ -342,14 +361,18 @@ function AccountIdentity({ account }: { account: Account }) {
         <div className="account-wide"><dt>浏览器 User-Agent</dt><dd><code>{device.user_agent}</code></dd></div>
       </> : null}
     </dl>
-    <details className="account-identifiers"><summary>查看技术标识</summary>
-      <dl className="account-facts">
-        <div className="account-uuid"><dt>账号 UUID</dt><dd><code>{id}</code></dd></div>
-        {telegramId ? <div><dt>Telegram 用户 ID</dt><dd><code>{telegramId}</code></dd></div> : null}
+    <details className="account-identifiers">
+      <summary><Fingerprint size={16} />查看技术标识<ChevronDown size={15} /></summary>
+      <span role="status" className={copyStatus?.ok ? 'sr-only' : 'negative'}>
+        {copyStatus ? copyStatus.ok ? `已复制${copyStatus.label}` : '请手动选择并复制标识' : ''}
+      </span>
+      <dl>
+        {identifier('账号 UUID', id)}
+        {telegramId ? identifier('Telegram 用户 ID', telegramId) : null}
       </dl>
     </details>
     <Err message={error} />
-    {device ? <p>{deviceSources[device.source]}</p> : !error ? <p role="status">{detail
+    {!device && !error ? <p role="status">{detail
       ? '暂时无法读取账号设备指纹' : '正在读取设备指纹…'}</p> : null}
   </section>
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { Archive, ArrowDown, ArrowUp, BarChart3, ChevronLeft, ChevronRight, Eye, FolderHeart, Plus, Search } from 'lucide-react'
+import { ArrowDown, ArrowUp, BarChart3, ChevronLeft, ChevronRight, Eye, FolderHeart, Plus, Search } from 'lucide-react'
 import { api, errorText, patch, post, type FormattedText, type Photo, type TdFile } from './api'
 import { extractStatMetrics } from './ChatManageModals'
 import { choiceEndpoint, type Choice } from './EntityPicker'
@@ -31,7 +31,7 @@ export function StoryLibrary({ path, posterId }: { path: string; posterId?: numb
   const [cursor, setCursor] = useState(0)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
-  const [archivedState, setArchivedState] = useState(false)
+  const [placement, setPlacement] = useState('')
   const [archiving, setArchiving] = useState(false)
 
   useEffect(() => {
@@ -43,14 +43,13 @@ export function StoryLibrary({ path, posterId }: { path: string; posterId?: numb
     return () => controller.abort()
   }, [path, posterId, type, cursor])
 
-  async function toggleArchiveChatStories() {
+  async function moveChatStories(destination: string) {
     if (!posterId || archiving) return
     setArchiving(true)
     setError('')
     try {
-      const next = !archivedState
-      await post(`${path}/actions/story_archive`, { chat_id: posterId, values: { archive: next } })
-      setArchivedState(next)
+      await post(`${path}/actions/story_archive`, { chat_id: posterId, values: { archive: destination === 'archive' } })
+      setPlacement(destination)
     } catch (failure) { setError(errorText(failure)) }
     finally { setArchiving(false) }
   }
@@ -82,10 +81,13 @@ export function StoryLibrary({ path, posterId }: { path: string; posterId?: numb
             setError(''); setLoading(true); setCursor(stories.next)
           }}>加载较早故事</button> : null}
           {posterId ? (
-            <button type="button" className="button secondary compact" style={{ marginLeft: 'auto' }} disabled={archiving}
-              onClick={() => void toggleArchiveChatStories()}>
-              <Archive size={14} />{archivedState ? '恢复展示此对话故事' : '归档此对话故事'}
-            </button>
+            <label className="form-label">此对话的故事
+              <select disabled={archiving} value={placement} onChange={(event) => void moveChatStories(event.target.value)}>
+                <option disabled value="">选择展示位置</option>
+                <option value="main">在主列表展示</option>
+                <option value="archive">移至归档</option>
+              </select>
+            </label>
           ) : null}
         </div>
         <Err message={error} />
@@ -110,6 +112,8 @@ function StoryPlayer({ path, poster, isOwn, summary, onDelete }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [reacted, setReacted] = useState<string | null>(null)
+  const [moreReactions, setMoreReactions] = useState(false)
+  const [customReaction, setCustomReaction] = useState('')
   const [showViewers, setShowViewers] = useState(false)
   const [stats, setStats] = useState<Record<string, unknown> | null>(null)
   const [loadingStats, setLoadingStats] = useState(false)
@@ -139,6 +143,8 @@ function StoryPlayer({ path, poster, isOwn, summary, onDelete }: {
     try {
       await post(`${path}/actions/reaction_story`, { chat_id: poster, values: { story_id: summary.story_id, emoji } })
       setReacted(emoji)
+      setMoreReactions(false)
+      setCustomReaction('')
     } catch (failure) { setError(errorText(failure)) }
   }
 
@@ -165,10 +171,12 @@ function StoryPlayer({ path, poster, isOwn, summary, onDelete }: {
     <div className="story-controls"><small className="muted">{dateLabel(summary.date)}</small>
       {story.interaction_info ? <small className="muted">{story.interaction_info.view_count} 次观看 · {story.interaction_info.reaction_count} 次回应</small> : null}
       <div className="story-reaction-bar" role="group" aria-label="故事表情回应">
-        {STORY_REACTIONS.map((emoji) => (
+        {(reacted && !STORY_REACTIONS.includes(reacted) ? [...STORY_REACTIONS, reacted] : STORY_REACTIONS).map((emoji) => (
           <button key={emoji} type="button" className={`reaction-chip${reacted === emoji ? ' active' : ''}`}
             aria-pressed={reacted === emoji} onClick={() => void reactStory(emoji)}>{emoji}</button>
         ))}
+        <button type="button" aria-label="更多表情" className="reaction-chip" aria-expanded={moreReactions}
+          onClick={() => setMoreReactions(!moreReactions)}><Plus size={14} /></button>
       </div>
       {isOwn ? <button type="button" className="button secondary compact" aria-expanded={showViewers} onClick={() => setShowViewers(!showViewers)}>
         <Eye size={14} />观看与互动
@@ -179,6 +187,14 @@ function StoryPlayer({ path, poster, isOwn, summary, onDelete }: {
       {story.can_be_edited && !editing ? <button className="button secondary compact" onClick={() => setEditing(true)}>编辑说明</button> : null}
       {story.can_be_deleted ? <button className="button secondary compact" disabled={busy} onClick={() => setDeleting(!deleting)}>删除故事</button> : null}
     </div>
+    {moreReactions ? <form className="story-controls" onSubmit={(event) => {
+      event.preventDefault()
+      if (customReaction.trim()) void reactStory(customReaction.trim())
+    }}>
+      <input autoFocus aria-label="其他表情" placeholder="输入一个表情" maxLength={32}
+        value={customReaction} onChange={(event) => setCustomReaction(event.target.value)} />
+      <button className="button primary compact" disabled={!customReaction.trim()}>发送回应</button>
+    </form> : null}
     {editing ? <form className="form" onSubmit={(event) => void save(event)}><label>故事说明<textarea maxLength={1024} rows={3}
       value={caption} onChange={(event) => setCaption(event.target.value)} /></label>
       <button className="button primary compact" disabled={busy}>保存说明</button></form> : caption ? <p>{caption}</p> : null}

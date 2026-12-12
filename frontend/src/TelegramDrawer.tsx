@@ -31,7 +31,7 @@ import {
 } from 'lucide-react'
 import type { AccountPage } from './AccountTools'
 import type { Account } from './api'
-import { Avatar, dateLabel, ExitValue, StatusPill } from './ui'
+import { ChatAvatar, dateLabel, ExitValue, StatusPill } from './ui'
 
 export function TelegramDrawer({
   account,
@@ -82,7 +82,7 @@ export function TelegramDrawer({
       <aside className="tg-drawer" role="dialog" aria-modal="true" aria-label="Telegram 菜单">
         <div className="tg-drawer-hero">
           <div className="tg-drawer-hero-top">
-            <Avatar name={account.name} circle />
+            <ChatAvatar path={`/accounts/${account.id}`} name={account.name} fileId={account.photo_file_id} size="sm" />
             <div className="tg-drawer-hero-right">
               <StatusPill status={account.status} />
               <button type="button" className="icon-button" aria-label="关闭菜单" onClick={onClose}>
@@ -125,7 +125,7 @@ export function TelegramDrawer({
                     onClose()
                   }}
                 >
-                  <Avatar name={item.name} circle />
+                  <ChatAvatar path={`/accounts/${item.id}`} name={item.name} fileId={item.photo_file_id} size="sm" />
                   <span className="tg-drawer-account-meta">
                     <strong>{item.name}</strong>
                     <small>{item.username ? `@${item.username}` : item.grouping || '未分组'}</small>

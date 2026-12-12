@@ -188,8 +188,8 @@ function senderTone(name: string) {
   return (Array.from(name).reduce((total, char) => total + char.charCodeAt(0), 0) % 6 + 6) % 6
 }
 
-export function MessageBubble({ path, message, sender, showSender, showAvatar, grouped, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onPin, onReact, onReactionPicker, onLink, onCommand, onBot, onInvoice, onVote, onStopPoll, onChecklist, replyPreview, onQuotedReply }: {
-  path: string; message: Message; sender?: SenderInfo; showSender?: boolean; showAvatar?: boolean; grouped?: boolean
+export function MessageBubble({ path, message, sender, showSender, avatarSlot, grouped, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onPin, onReact, onReactionPicker, onLink, onCommand, onBot, onInvoice, onVote, onStopPoll, onChecklist, replyPreview, onQuotedReply }: {
+  path: string; message: Message; sender?: SenderInfo; showSender?: boolean; avatarSlot?: 'empty' | 'visible'; grouped?: boolean
   onReply: () => void; onEdit: () => void; onDelete: () => void; onForward: () => void;
   onReact: (emoji: string) => void; onReactionPicker: () => void; onLink: (url: string) => void;
   onCommand?: (command: string) => void; onPin?: () => void
@@ -203,7 +203,7 @@ export function MessageBubble({ path, message, sender, showSender, showAvatar, g
   const checklist = message.content.list
   const menu = useRef<HTMLDivElement>(null)
   return <article data-message={message.id}
-    className={`message-row${message.is_outgoing ? ' outgoing' : ''}${highlighted ? ' highlighted' : ''}${grouped ? ' grouped' : ''}${showAvatar ? ' has-sender-col' : ''}`}
+    className={`message-row${message.is_outgoing ? ' outgoing' : ''}${highlighted ? ' highlighted' : ''}${grouped ? ' grouped' : ''}${avatarSlot ? ' has-sender-col' : ''}`}
     onDoubleClick={(event) => {
       if (selected !== undefined) return
       if ((event.target as Element).closest('button, a, input, textarea, video, audio, [popover]')) return
@@ -218,8 +218,8 @@ export function MessageBubble({ path, message, sender, showSender, showAvatar, g
       openContextMenu(menu.current, event.clientX, event.clientY)
     }}>
     {selected !== undefined ? <input type="checkbox" aria-label="选择消息" checked={selected} onChange={onSelect} /> : null}
-    {!message.is_outgoing && showAvatar ? <span className="message-sender-avatar">
-      {sender ? <ChatAvatar path={path} name={sender.name} fileId={sender.photo_id} size="sm" /> : null}
+    {!message.is_outgoing && avatarSlot ? <span className="message-sender-avatar">
+      {avatarSlot === 'visible' && sender ? <ChatAvatar path={path} name={sender.name} fileId={sender.photo_id} size="sm" /> : null}
     </span> : null}
     <div className="bubble">
       {showSender && sender ? <div className={`message-sender-name sender-tone-${senderTone(sender.name)}`}>{sender.name}</div> : null}

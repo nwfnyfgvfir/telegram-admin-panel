@@ -40,156 +40,162 @@ export function autoDeleteLabel(seconds?: number): string {
 }
 
 export function EditChatModal({
-  path, chat, info, isPrivate, isChannel, onClose, onSaved, notify,
+  path, chat, info, section, isChannel, onClose, onSaved, notify,
 }: {
-  path: string; chat: Chat; info: ChatInfo | null; isPrivate: boolean; isChannel: boolean
+  path: string; chat: Chat; info: ChatInfo; section: 'details' | 'timer' | 'invite'; isChannel: boolean
   onClose: () => void; onSaved: (patch: { title?: string; description?: string; autoDelete?: number; inviteLink?: string }) => void
   notify: Notify
 }) {
   const [title, setTitle] = useState(chat.title)
-  const [description, setDescription] = useState(info?.description ?? '')
-  const [autoDelete, setAutoDelete] = useState(info?.message_auto_delete_time ?? 0)
-  const [inviteLink, setInviteLink] = useState(info?.invite_link ?? '')
+  const [description, setDescription] = useState(info.description)
+  const seconds = info.message_auto_delete_time ?? 0
+  const [duration, setDuration] = useState(String(seconds))
+  const [custom, setCustom] = useState(!AUTO_DELETE_PRESETS.some((item) => item.seconds === seconds))
+  const [inviteLink, setInviteLink] = useState(info.invite_link ?? '')
   const [inviteName, setInviteName] = useState('')
-  const [needApproval, setNeedApproval] = useState(false)
-  const [creatingInvite, setCreatingInvite] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const [needApproval, setNeedApproval] = useState(true)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const kind = isChannel ? '频道' : '群组'
+  const heading = section === 'invite' ? '邀请链接' : section === 'timer' ? '消息自动删除' : `编辑${kind}资料`
 
   async function save(event: FormEvent) {
     event.preventDefault()
-    setSaving(true)
+    if (busy) return
+    setBusy(true)
     setError('')
     try {
-      const updated: { title?: string; description?: string; autoDelete?: number; inviteLink?: string } = {}
-      if (!isPrivate && title.trim() && title.trim() !== chat.title) {
-        await post(`${path}/actions/chat_title`, { chat_id: chat.id, values: { title: title.trim() }, confirmed: true })
-        updated.title = title.trim()
-      }
-      if (!isPrivate && description !== (info?.description ?? '')) {
-        await post(`${path}/actions/chat_description`, { chat_id: chat.id, values: { description }, confirmed: true })
-        updated.description = description
-      }
-      if (autoDelete !== (info?.message_auto_delete_time ?? 0)) {
-        await post(`${path}/actions/auto_delete`, {
-          chat_id: chat.id, values: { message_auto_delete_time: autoDelete }, confirmed: true,
+      if (section === 'invite') {
+        const result = await post<{ invite_link?: string }>(`${path}/actions/create_invite`, {
+          chat_id: chat.id, values: { name: inviteName.trim(), creates_join_request: needApproval },
         })
-        updated.autoDelete = autoDelete
-      }
-      if (inviteLink && inviteLink !== (info?.invite_link ?? '')) {
-        updated.inviteLink = inviteLink
-      }
-      onSaved(updated)
-      notify('对话设置已更新')
-      onClose()
-    } catch (failure) {
-      setError(errorText(failure))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function createInvite() {
-    setCreatingInvite(true)
-    setError('')
-    try {
-      const result = await post<{ invite_link?: string }>(`${path}/actions/create_invite`, {
-        chat_id: chat.id,
-        values: { name: inviteName.trim(), creates_join_request: needApproval },
-        confirmed: true,
-      })
-      if (result.invite_link) {
+        if (!result.invite_link) throw new Error('未获取到邀请链接')
         setInviteLink(result.invite_link)
+        setInviteName('')
         onSaved({ inviteLink: result.invite_link })
         notify('已生成新的邀请链接')
+        return
       }
-    } catch (failure) {
-      setError(errorText(failure))
-    } finally {
-      setCreatingInvite(false)
-    }
+      if (section === 'timer') {
+        await post(`${path}/actions/auto_delete`, {
+          chat_id: chat.id, values: { message_auto_delete_time: Number(duration) }, confirmed: true,
+        })
+        onSaved({ autoDelete: Number(duration) })
+        notify(Number(duration) ? `新消息将在 ${autoDeleteLabel(Number(duration))}后自动删除` : '已关闭消息自动删除')
+      } else {
+        if (title.trim() !== chat.title) {
+          await post(`${path}/actions/chat_title`, { chat_id: chat.id, values: { title: title.trim() } })
+          onSaved({ title: title.trim() })
+        }
+        if (description !== info.description) {
+          await post(`${path}/actions/chat_description`, { chat_id: chat.id, values: { description } })
+          onSaved({ description })
+        }
+        notify(`${kind}资料已更新`)
+      }
+      onClose()
+    } catch (failure) { setError(errorText(failure)) }
+    finally { setBusy(false) }
   }
 
   async function copyInvite() {
-    if (!inviteLink) return
     try {
       await navigator.clipboard.writeText(inviteLink)
       notify('已复制邀请链接')
-    } catch {
-      notify('无法自动复制链接', 'error')
-    }
+    } catch { notify('无法自动复制链接', 'error') }
   }
 
-  const presetValues = AUTO_DELETE_PRESETS.map((item) => item.seconds)
-  return (
-    <Modal title={isPrivate ? '消息自动删除' : isChannel ? '编辑频道资料' : '编辑群组资料'} onClose={onClose}>
-      <form className="form" onSubmit={save}>
-        {!isPrivate ? (
-          <>
-            <label>
-              {isChannel ? '频道名称' : '群组名称'}
-              <input value={title} maxLength={128} required disabled={saving} onChange={(event) => setTitle(event.target.value)} />
-            </label>
-            <label>
-              简介说明
-              <textarea rows={3} maxLength={255} value={description} disabled={saving}
-                placeholder="输入简介或群公告…" onChange={(event) => setDescription(event.target.value)} />
-            </label>
-          </>
-        ) : null}
-
-        <div className="native-field-block">
-          <span className="native-field-label">消息自动删除</span>
-          <div className="preset-pills" role="radiogroup" aria-label="消息自动删除周期">
-            {AUTO_DELETE_PRESETS.map((preset) => (
-              <button key={preset.seconds} type="button" role="radio" aria-checked={autoDelete === preset.seconds}
-                className={`preset-pill${autoDelete === preset.seconds ? ' active' : ''}`} disabled={saving}
-                onClick={() => setAutoDelete(preset.seconds)}>
-                {preset.label}
-              </button>
-            ))}
-            {!presetValues.includes(autoDelete) ? (
-              <button type="button" role="radio" aria-checked className="preset-pill active" disabled>
-                {autoDeleteLabel(autoDelete)}
-              </button>
-            ) : null}
-          </div>
+  return <Modal title={heading} description={chat.title} onClose={() => { if (!busy) onClose() }}>
+    <form className="form" onSubmit={save}>
+      {section === 'details' ? <>
+        <label>{kind}名称<input value={title} autoFocus maxLength={128} required disabled={busy} onChange={(event) => setTitle(event.target.value)} /></label>
+        <label>简介说明<textarea rows={4} maxLength={255} value={description} disabled={busy}
+          placeholder="输入简介或群公告…" onChange={(event) => setDescription(event.target.value)} /></label>
+      </> : section === 'timer' ? <>
+        <small className="muted">此设置仅适用于之后发送的消息。</small>
+        <div className="chat-timer-options" role="radiogroup" aria-label="消息自动删除周期">
+          {AUTO_DELETE_PRESETS.map((preset) => <label className="check-line" key={preset.seconds}>
+            <input type="radio" name="period" checked={!custom && Number(duration) === preset.seconds} disabled={busy}
+              onChange={() => { setCustom(false); setDuration(String(preset.seconds)) }} />{preset.label}
+          </label>)}
+          <label className="check-line"><input type="radio" name="period" checked={custom} disabled={busy}
+            onChange={() => { setCustom(true); setDuration('') }} />自定义时间</label>
         </div>
+        {custom ? <label>保留时间（秒）<input autoFocus type="number" min="1" max="2147483647" step="1" required
+          value={duration} disabled={busy} onChange={(event) => setDuration(event.target.value)} /></label> : null}
+      </> : <>
+        {inviteLink ? <div className="native-invite-current">
+          <code title={inviteLink}>{inviteLink}</code>
+          <button type="button" className="icon-button" aria-label="复制邀请链接" title="复制邀请链接" onClick={copyInvite}><Copy size={15} /></button>
+        </div> : <small className="muted">尚无可显示的邀请链接</small>}
+        <label>新链接名称（可选）<input value={inviteName} disabled={busy} placeholder="方便辨认链接来源"
+          onChange={(event) => setInviteName(event.target.value)} /></label>
+        <label className="check-line">
+          <input type="checkbox" checked={needApproval} disabled={busy} onChange={(event) => setNeedApproval(event.target.checked)} />
+          新成员加入需管理员批准
+        </label>
+      </>}
+      <Err message={error} />
+      <div className="modal-actions">
+        <button type="button" className="button secondary" disabled={busy} onClick={onClose}>{section === 'invite' ? '完成' : '取消'}</button>
+        <button type="submit" className="button primary" disabled={busy || (section === 'details' && (!title.trim() ||
+          (title.trim() === chat.title && description === info.description))) || (section === 'timer' && (!duration || Number(duration) === seconds))}>
+          {section === 'invite' ? <><Link2 size={15} />生成新邀请链接</> : '保存修改'}
+        </button>
+      </div>
+    </form>
+  </Modal>
+}
 
-        {!isPrivate ? (
-          <div className="native-field-block native-invite-box">
-            <span className="native-field-label">邀请链接</span>
-            {inviteLink ? (
-              <div className="native-invite-current">
-                <code>{inviteLink}</code>
-                <button type="button" className="icon-button" aria-label="复制邀请链接" title="复制邀请链接" onClick={() => void copyInvite()}>
-                  <Copy size={15} />
-                </button>
-              </div>
-            ) : <p className="muted" style={{ fontSize: 12 }}>当前暂无公开邀请链接</p>}
-            <div className="native-invite-create">
-              <input value={inviteName} placeholder="新链接备注名称（可选）" disabled={creatingInvite || saving}
-                onChange={(event) => setInviteName(event.target.value)} />
-              <label className="check-line">
-                <input type="checkbox" checked={needApproval} disabled={creatingInvite || saving}
-                  onChange={(event) => setNeedApproval(event.target.checked)} />
-                新成员加入需管理员批准
-              </label>
-              <button type="button" className="button secondary compact" disabled={creatingInvite || saving} onClick={() => void createInvite()}>
-                <Link2 size={14} />{creatingInvite ? '生成中…' : '生成新邀请链接'}
-              </button>
-            </div>
-          </div>
-        ) : null}
+type MemberRecord = {
+  joined_chat_date?: number
+  status?: { '@type': string; custom_title?: string; rights?: Record<string, boolean> }
+}
 
-        <Err message={error} />
-        <div className="modal-actions">
-          <button type="button" className="button secondary" disabled={saving} onClick={onClose}>取消</button>
-          <button type="submit" className="button primary" disabled={saving}>{saving ? '保存中…' : '保存修改'}</button>
+export function MemberProfile({ path, chatId, member, onClose, onMessage, onManage }: {
+  path: string; chatId: number; member: ChatMember; onClose: () => void
+  onMessage: () => void; onManage: (member: ChatMember) => void
+}) {
+  const [detail, setDetail] = useState<MemberRecord>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    void api<MemberRecord>(`${path}/actions/get_member`, {
+      method: 'POST', signal: controller.signal, body: JSON.stringify({ chat_id: chatId, values: { user_id: member.user_id } }),
+    }).then((record) => { if (!controller.signal.aborted) setDetail(record) })
+      .catch((failure) => { if (!controller.signal.aborted) setError(errorText(failure)) })
+    return () => controller.abort()
+  }, [path, chatId, member.user_id])
+  const roles: Record<string, ChatMember['role']> = {
+    chatMemberStatusCreator: 'creator', chatMemberStatusAdministrator: 'administrator',
+    chatMemberStatusMember: 'member', chatMemberStatusRestricted: 'restricted', chatMemberStatusBanned: 'banned',
+  }
+  const role = roles[detail?.status?.['@type'] ?? ''] ?? member.role
+  const label = { creator: '创建者', administrator: '管理员', member: '成员', restricted: '受限成员', banned: '已封禁' }[role]
+  const rights = detail?.status?.rights ?? member.rights
+  return <Modal title="成员资料" onClose={onClose}>
+    <div className="form">
+      <div className="chat-info-hero">
+        <ChatAvatar path={path} name={member.name} fileId={member.photo_file_id} size="lg" />
+        <div className="chat-info-hero-meta"><h4>{member.name}</h4>
+          <span>{[member.username && `@${member.username}`, member.status_text].filter(Boolean).join(' · ')}</span>
         </div>
-      </form>
-    </Modal>
-  )
+      </div>
+      <div className="native-status-row"><span>身份</span><strong>{detail?.status?.custom_title || member.custom_title || label}</strong></div>
+      {detail?.joined_chat_date ? <div className="native-status-row"><span>加入时间</span>
+        <span>{new Date(detail.joined_chat_date * 1000).toLocaleDateString('zh-CN')}</span></div> : null}
+      {role === 'administrator' && rights ? <div className="native-subcard">
+        {ADMIN_RIGHT_OPTIONS.filter(({ key }) => rights[key]).map(({ key, label }) =>
+          <div className="member-right" key={key}><Check size={15} />{label}</div>)}
+      </div> : null}
+      <Err message={error} />
+      <div className="modal-actions">
+        {detail && (role === 'member' || (role === 'administrator' && rights)) ? <button className="button secondary"
+          onClick={() => onManage({ ...member, role, rights })}>{role === 'administrator' ? '编辑管理员权限' : '设为管理员'}</button> : null}
+        <button className="button primary" onClick={onMessage}>发起私聊</button>
+      </div>
+    </div>
+  </Modal>
 }
 
 export function AdminRightsModal({
@@ -199,6 +205,7 @@ export function AdminRightsModal({
   onClose: () => void; onUpdated: () => void; notify: Notify
 }) {
   const isAlreadyAdmin = member.role === 'administrator'
+  const [revoke, setRevoke] = useState(false)
   const [rights, setRights] = useState<Record<string, boolean>>(() => {
     const initial: Record<string, boolean> = {}
     for (const option of ADMIN_RIGHT_OPTIONS) {
@@ -260,7 +267,14 @@ export function AdminRightsModal({
         </div>
         {isAlreadyAdmin ? <span className="member-role-badge admin"><Shield size={11} />管理员</span> : null}
       </div>
-      <form className="form" onSubmit={save}>
+      {revoke ? <div className="confirm-box">
+        <p>撤销 {member.name} 的管理员权限？该用户将保留普通成员身份。</p>
+        <Err message={error} />
+        <div className="modal-actions">
+          <button className="button secondary" disabled={busy} onClick={() => setRevoke(false)}>取消</button>
+          <button className="button danger" disabled={busy} onClick={demote}>确认撤销</button>
+        </div>
+      </div> : <form className="form" onSubmit={save}>
         <div className="admin-rights-list">
           {ADMIN_RIGHT_OPTIONS.map((option) => (
             <label key={option.key} className="admin-right-row">
@@ -277,22 +291,22 @@ export function AdminRightsModal({
         <Err message={error} />
         <div className="modal-actions">
           {isAlreadyAdmin ? (
-            <button type="button" className="button text-danger" style={{ marginRight: 'auto' }} disabled={busy} onClick={() => void demote()}>
+            <button type="button" className="button text-danger" style={{ marginRight: 'auto' }} disabled={busy} onClick={() => setRevoke(true)}>
               撤销管理员
             </button>
           ) : null}
           <button type="button" className="button secondary" disabled={busy} onClick={onClose}>取消</button>
           <button type="submit" className="button primary" disabled={busy}>{busy ? '保存中…' : '保存权限'}</button>
         </div>
-      </form>
+      </form>}
     </Modal>
   )
 }
 
 export function AddMemberModal({
-  path, chatId, onClose, onAdded, notify,
+  path, chatId, isChannel, onClose, onAdded, notify,
 }: {
-  path: string; chatId: number; onClose: () => void; onAdded: () => void; notify: Notify
+  path: string; chatId: number; isChannel: boolean; onClose: () => void; onAdded: () => void; notify: Notify
 }) {
   const [selected, setSelected] = useState<Choice[]>([])
   const [busy, setBusy] = useState(false)
@@ -320,14 +334,14 @@ export function AddMemberModal({
   }
 
   return (
-    <Modal title="添加群成员" onClose={onClose}>
+    <Modal title={isChannel ? '添加订阅者' : '添加群成员'} onClose={onClose}>
       <form className="form" onSubmit={submit}>
-        <EntityPicker path={path} kind="people" label="选择联系人或用户" value={selected} onChange={setSelected} initialOpen disabled={busy} />
+        <EntityPicker path={path} kind="users" label="选择联系人或用户" value={selected} onChange={setSelected} initialOpen disabled={busy} />
         <Err message={error} />
         <div className="modal-actions">
           <button type="button" className="button secondary" disabled={busy} onClick={onClose}>取消</button>
           <button type="submit" className="button primary" disabled={busy || !selected.length}>
-            <UserPlus size={15} />{busy ? '添加中…' : '添加到群组'}
+            <UserPlus size={15} />{busy ? '添加中…' : isChannel ? '添加到频道' : '添加到群组'}
           </button>
         </div>
       </form>
@@ -336,9 +350,9 @@ export function AddMemberModal({
 }
 
 export function JoinRequestsModal({
-  path, chatId, onClose, onChanged, notify,
+  path, chatId, isChannel, onClose, onChanged, notify,
 }: {
-  path: string; chatId: number; onClose: () => void; onChanged: () => void; notify: Notify
+  path: string; chatId: number; isChannel: boolean; onClose: () => void; onChanged: () => void; notify: Notify
 }) {
   const [items, setItems] = useState<JoinRequestItem[]>([])
   const [query, setQuery] = useState('')
@@ -351,12 +365,17 @@ export function JoinRequestsModal({
     setLoading(true)
     setError('')
     const params = new URLSearchParams()
-    if (query.trim()) params.set('query', query.trim())
-    void api<{ items: JoinRequestItem[] }>(`${path}/chats/${chatId}/join-requests?${params}`, { signal: controller.signal })
-      .then((res) => { if (!controller.signal.aborted) setItems(res.items ?? []) })
-      .catch((failure: unknown) => { if (!controller.signal.aborted) setError(errorText(failure)) })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
-    return () => controller.abort()
+    const value = query.trim()
+    if (value) params.set(/^https?:\/\//i.test(value) ? 'invite_link' : 'query', value)
+    const timer = window.setTimeout(() => {
+      void api<{ items: JoinRequestItem[] }>(`${path}/chats/${chatId}/join-requests?${params}`, { signal: controller.signal })
+        .then((res) => { if (!controller.signal.aborted) setItems(res.items ?? []) })
+        .catch((failure: unknown) => {
+          if (!controller.signal.aborted) { setItems([]); setError(errorText(failure)) }
+        })
+        .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    }, value ? 240 : 0)
+    return () => { controller.abort(); window.clearTimeout(timer) }
   }, [chatId, path, query])
 
   async function review(item: JoinRequestItem, approve: boolean) {
@@ -379,15 +398,16 @@ export function JoinRequestsModal({
   }
 
   return (
-    <Modal title="入群申请" onClose={onClose}>
+    <Modal title={isChannel ? '加入申请' : '入群申请'} onClose={onClose}>
       <div className="form">
         <div className="search-field">
           <Search size={15} />
-          <input aria-label="按名称筛选申请人" placeholder="按名称筛选申请人" value={query} onChange={(event) => setQuery(event.target.value)} />
+          <input aria-label="筛选申请人" placeholder="搜索申请人或粘贴邀请链接" value={query}
+            disabled={busyId !== null} onChange={(event) => setQuery(event.target.value)} />
         </div>
         <Err message={error} />
         {loading ? <p className="muted">正在读取申请列表…</p>
-          : !items.length ? <p className="muted">暂无待处理的入群申请。</p>
+          : !items.length ? <p className="muted">暂无待处理的申请。</p>
           : (
             <div className="native-card-list">
               {items.map((item) => (
@@ -398,11 +418,11 @@ export function JoinRequestsModal({
                     <small>{[item.username ? `@${item.username}` : '', item.bio, item.date ? dateLabel(item.date) : ''].filter(Boolean).join(' · ')}</small>
                   </div>
                   <div className="native-request-actions">
-                    <button type="button" className="button primary compact" disabled={busyId === item.user_id}
+                    <button type="button" className="button primary compact" disabled={busyId !== null}
                       onClick={() => void review(item, true)}>
                       <Check size={14} />批准
                     </button>
-                    <button type="button" className="button secondary compact" disabled={busyId === item.user_id}
+                    <button type="button" className="button secondary compact" disabled={busyId !== null}
                       onClick={() => void review(item, false)}>
                       <X size={14} />拒绝
                     </button>
@@ -416,14 +436,17 @@ export function JoinRequestsModal({
   )
 }
 
-type TopicItem = { info: { forum_topic_id: number; name: string; is_closed?: boolean; is_pinned?: boolean } }
+type TopicItem = { is_pinned?: boolean; info: { forum_topic_id: number; name: string; is_closed?: boolean; is_pinned?: boolean } }
 
 export function ForumTopicsModal({
-  path, chatId, onClose, onSelectTopic, notify,
+  path, chatId, selectedId, onClose, onSelectTopic, notify,
 }: {
-  path: string; chatId: number; onClose: () => void; onSelectTopic: (topicId: number | null) => void; notify: Notify
+  path: string; chatId: number; selectedId: number | null; onClose: () => void; onSelectTopic: (topicId: number | null, name?: string) => void; notify: Notify
 }) {
   const [topics, setTopics] = useState<TopicItem[]>([])
+  const [search, setSearch] = useState('')
+  const [revision, setRevision] = useState(0)
+  const [deleting, setDeleting] = useState<TopicItem | null>(null)
   const [loading, setLoading] = useState(true)
   const [newName, setNewName] = useState('')
   const [renamingId, setRenamingId] = useState<number | null>(null)
@@ -431,20 +454,22 @@ export function ForumTopicsModal({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  async function refresh() {
+  useEffect(() => {
+    const controller = new AbortController()
     setLoading(true)
     setError('')
-    try {
-      const res = await post<{ topics?: TopicItem[] }>(`${path}/actions/forums`, { chat_id: chatId, values: { query: '' } })
-      setTopics(res.topics ?? [])
-    } catch (failure) {
-      setError(errorText(failure))
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => { void refresh() }, [chatId, path])
+    const timer = window.setTimeout(() => {
+      void api<{ topics: TopicItem[] }>(`${path}/actions/forums`, {
+        method: 'POST', signal: controller.signal, body: JSON.stringify({ chat_id: chatId, values: { query: search.trim() } }),
+      }).then(({ topics }) => {
+        if (!controller.signal.aborted) setTopics((topics ?? []).map(({ info, is_pinned }) => ({
+          info: { ...info, is_pinned: is_pinned ?? info.is_pinned },
+        })))
+      }).catch((failure) => { if (!controller.signal.aborted) setError(errorText(failure)) })
+        .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    }, search ? 240 : 0)
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [chatId, path, revision, search])
 
   async function createTopic(event: FormEvent) {
     event.preventDefault()
@@ -454,8 +479,9 @@ export function ForumTopicsModal({
     try {
       await post(`${path}/actions/create_topic`, { chat_id: chatId, values: { name: newName.trim() } })
       setNewName('')
+      setSearch('')
       notify('话题已创建')
-      await refresh()
+      setRevision((value) => value + 1)
     } catch (failure) { setError(errorText(failure)) }
     finally { setBusy(false) }
   }
@@ -467,8 +493,9 @@ export function ForumTopicsModal({
     try {
       await post(`${path}/actions/rename_topic`, { chat_id: chatId, values: { forum_topic_id: topicId, name: renameText.trim() } })
       setRenamingId(null)
+      if (topicId === selectedId) onSelectTopic(topicId, renameText.trim())
       notify('话题名称已更新')
-      await refresh()
+      setRevision((value) => value + 1)
     } catch (failure) { setError(errorText(failure)) }
     finally { setBusy(false) }
   }
@@ -479,7 +506,7 @@ export function ForumTopicsModal({
       await post(`${path}/actions/pin_topic`, {
         chat_id: chatId, values: { forum_topic_id: item.info.forum_topic_id, is_pinned: !item.info.is_pinned },
       })
-      await refresh()
+      setRevision((value) => value + 1)
     } catch (failure) { setError(errorText(failure)) }
     finally { setBusy(false) }
   }
@@ -490,7 +517,7 @@ export function ForumTopicsModal({
       await post(`${path}/actions/close_topic`, {
         chat_id: chatId, values: { forum_topic_id: item.info.forum_topic_id, is_closed: !item.info.is_closed }, confirmed: true,
       })
-      await refresh()
+      setRevision((value) => value + 1)
     } catch (failure) { setError(errorText(failure)) }
     finally { setBusy(false) }
   }
@@ -501,15 +528,29 @@ export function ForumTopicsModal({
       await post(`${path}/actions/delete_topic`, {
         chat_id: chatId, values: { forum_topic_id: item.info.forum_topic_id }, confirmed: true,
       })
+      setDeleting(null)
+      if (selectedId === item.info.forum_topic_id) onSelectTopic(null)
       notify(`已删除话题「${item.info.name}」`)
-      await refresh()
+      setRevision((value) => value + 1)
     } catch (failure) { setError(errorText(failure)) }
     finally { setBusy(false) }
   }
 
   return (
-    <Modal title="管理群组话题" onClose={onClose}>
-      <div className="form">
+    <Modal title="群组话题" onClose={() => { if (!busy) onClose() }}>
+      {deleting ? <div className="confirm-box">
+        <p>删除话题「{deleting.info.name}」及其中的消息？此操作无法撤销。</p>
+        <Err message={error} />
+        <div className="modal-actions">
+          <button className="button secondary" disabled={busy} onClick={() => setDeleting(null)}>取消</button>
+          <button className="button danger" disabled={busy} onClick={() => void removeTopic(deleting)}>确认删除话题</button>
+        </div>
+      </div> : <div className="form chat-topics">
+        <div className="search-field"><Search size={15} />
+          <input aria-label="搜索话题" placeholder="搜索话题" value={search} onChange={(event) => setSearch(event.target.value)} />
+        </div>
+        {selectedId ? <button type="button" className="button secondary compact"
+          onClick={() => { onSelectTopic(null); onClose() }}>查看全部话题</button> : null}
         <form className="native-inline-create" onSubmit={createTopic}>
           <input value={newName} placeholder="输入新话题名称…" disabled={busy} onChange={(event) => setNewName(event.target.value)} />
           <button type="submit" className="button primary compact" disabled={busy || !newName.trim()}>
@@ -534,7 +575,7 @@ export function ForumTopicsModal({
                       </div>
                     ) : (
                       <>
-                        <button type="button" className="native-topic-link" onClick={() => { onSelectTopic(tid); onClose() }}>
+                        <button type="button" className="native-topic-link" aria-current={selectedId === tid ? 'true' : undefined} onClick={() => { onSelectTopic(tid, item.info.name); onClose() }}>
                           <strong>{item.info.name}</strong>
                           <span className="native-topic-badges">
                             {item.info.is_pinned ? <em className="member-role-badge">置顶</em> : null}
@@ -549,7 +590,7 @@ export function ForumTopicsModal({
                           <button type="button" className="icon-button" title={item.info.is_closed ? '重新打开' : '关闭话题'} aria-label="切换关闭" disabled={busy}
                             onClick={() => void toggleClose(item)}>{item.info.is_closed ? <LockOpen size={14} /> : <Lock size={14} />}</button>
                           <button type="button" className="icon-button text-danger" title="删除话题" aria-label="删除话题" disabled={busy}
-                            onClick={() => void removeTopic(item)}><Trash2 size={14} /></button>
+                            onClick={() => setDeleting(item)}><Trash2 size={14} /></button>
                         </div>
                       </>
                     )}
@@ -558,7 +599,7 @@ export function ForumTopicsModal({
               })}
             </div>
           )}
-      </div>
+      </div>}
     </Modal>
   )
 }

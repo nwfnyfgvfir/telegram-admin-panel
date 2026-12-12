@@ -57,6 +57,7 @@ export type Account = {
   proxy_node_id?: string | null
   telegram_id: string | null
   telegram_name: string | null
+  photo_file_id?: number | null
   username: string | null
   created_at: number
   pinned: boolean
@@ -158,6 +159,7 @@ export type ChatInfo = {
   kind: string
   is_channel: boolean
   view_as_topics: boolean
+  is_forum?: boolean
   muted: boolean
   mute_for: number
   photo_file_id: number | null
@@ -198,13 +200,4 @@ export type PurchaseKind = 'stars' | 'stars_gift' | 'premium_gift'
 export type PurchaseQuote = { quantity: number; amount: number; currency: string }
 export type InvoiceSource = { chat_id?: number; message_id?: number; slug?: string;
   purchase?: PurchaseQuote & { kind: PurchaseKind; recipient?: number; text: string } }
-export type ActionField = {
-  name: string
-  label: string
-  kind: string
-  default: string | boolean | number | null
-  choices: string[]
-  optional: boolean
-}
-export type Action = { id: string; label: string; scope: 'account' | 'chat'; confirm: boolean; fields: ActionField[] }
 export type Notify = (message: string, kind?: 'info' | 'error') => void

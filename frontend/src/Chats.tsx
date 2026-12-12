@@ -1,9 +1,11 @@
 import { Fragment, useCallback, useDeferredValue, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { Archive, ArrowDown, ArrowLeft, ArrowUpRight, Bell, BellOff, ChartNoAxesColumn, Clock3, Ellipsis, Folder, Globe2, ImagePlus, ListChecks, Maximize, Menu, MessageCircle, Minimize, PanelRight, Paperclip, Plus, RefreshCw, Search, Send, Settings2, Smile, SquarePen, Terminal, UserPlus, X } from 'lucide-react'
-import { api, errorText, patch, post, type Account, type Chat, type ChatInfo, type Content, type Egress, type FormattedText, type InvoiceSource, type Message, type Notify, type Photo, type SenderInfo, type SponsoredMessage, type TdFile, type WebPage, type Workspace } from './api'
+import { Archive, ArrowDown, ArrowLeft, ArrowUpRight, Bell, BellOff, Bot, ChartNoAxesColumn, Clock3, Ellipsis, Folder, Globe2, ImagePlus, ListChecks, Maximize, Menu, MessageCircle, MessagesSquare, Minimize, PanelRight, Paperclip, Plus, RefreshCw, Search, Send, Settings2, Smile, SquarePen, Terminal, UserPlus, X } from 'lucide-react'
+import { api, errorText, patch, post, type Account, type Chat, type ChatInfo, type Content, type Egress, type FormattedText, type InvoiceSource, type Message, type Notify, type SenderInfo, type SponsoredMessage, type WebPage, type Workspace } from './api'
 import { AccountTools, type AccountPage } from './AccountTools'
 import { ChatInfoSidebar } from './ChatInfoSidebar'
-import { ChatTools, BrowserWindow, InvoiceWindow, MiniAppForm, PollForm, StoryForm } from './ChatTools'
+import { ForumTopicsModal } from './ChatManageModals'
+import { InlineBotPicker, InlineResults, type InlineBotResult } from './InlineBotPicker'
+import { BrowserWindow, InvoiceWindow, MiniAppForm, PollForm, StoryForm } from './ChatTools'
 import { canEditCaption, contentText, MessageBubble, RichText, SponsoredCard } from './ChatMessage'
 import { CloudDraft, draftPath, findDraft, useCloudDraft } from './CloudDraft'
 import { ConnectionLog } from './ConnectionLog'
@@ -17,10 +19,11 @@ import { StickerPicker } from './StickerPicker'
 import { isSoundAllowed, playMessageSound } from './sound'
 import { TelegramDrawer } from './TelegramDrawer'
 import { TelegramLogin } from './TelegramLogin'
-import { Avatar, browserLink, ChatAvatar, dateLabel, Empty, Err, ExitValue, messageDayKey, messageDayLabel, Modal, openContextMenu, StatusPill } from './ui'
+import { browserLink, ChatAvatar, dateLabel, Empty, Err, ExitValue, messageDayKey, messageDayLabel, Modal, openContextMenu, StatusPill } from './ui'
 
 const CHAT_INFO_KEY = 'telegram-panel-chat-info'
 function savedShowInfo(): boolean {
+  if (window.matchMedia('(max-width: 740px)').matches) return false
   try { return localStorage.getItem(CHAT_INFO_KEY) === '1' }
   catch { return false }
 }
@@ -46,13 +49,6 @@ function senderKey(message: Message): string | null {
 
 type Editing = { message: Message; text: string; format: 'plain' | 'markdown'; caption: boolean }
 type MediaType = 'photo' | 'video' | 'audio' | 'document' | 'voice'
-type InlineBotResult = {
-  id: string; title?: string; description?: string; url?: string
-  photo?: Photo
-  thumbnail?: { file: TdFile }
-  animation?: { thumbnail?: { file: TdFile } }
-  video?: { thumbnail?: { file: TdFile } }
-}
 type InlineBotState = {
   bot: string; query: string; bot_user_id: number; inline_query_id: string
   results: InlineBotResult[]; next_offset: string; loading: boolean
@@ -149,8 +145,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const [clipStart, setClipStart] = useState('')
   const [clipEnd, setClipEnd] = useState('')
   const [media, setMedia] = useState<MediaType>('document')
-  const [chatTools, setChatTools] = useState(false)
-  const [initialAction, setInitialAction] = useState<string>()
+  const [botPicker, setBotPicker] = useState(false)
   const [accountPanel, setAccountPanel] = useState<AccountPage | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [web, setWeb] = useState<WebPage | null>(null)
@@ -187,11 +182,13 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const [mobileChat, setMobileChat] = useState(false)
   const [showInfo, setShowInfo] = useState(savedShowInfo)
   const [chatInfo, setChatInfo] = useState<ChatInfo | null>(null)
+  const [infoRevision, setInfoRevision] = useState(0)
   const [loadingInfo, setLoadingInfo] = useState(false)
   const [mutingChat, setMutingChat] = useState(false)
   const headerMenuRef = useRef<HTMLDivElement>(null)
   const [topicId, setTopicId] = useState<number | null>(null)
-  const [topics, setTopics] = useState<{ info: { forum_topic_id: number; name: string } }[] | null>(null)
+  const [topicsOpen, setTopicsOpen] = useState(false)
+  const [topicName, setTopicName] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
   const messagesRef = useRef<HTMLDivElement>(null)
   const operation = useRef<string | null>(null)
@@ -351,7 +348,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       .catch(() => { if (!controller.signal.aborted) setChatInfo(null) })
       .finally(() => { if (!controller.signal.aborted) setLoadingInfo(false) })
     return () => controller.abort()
-  }, [chatId, connected, path])
+  }, [chatId, connected, path, infoRevision])
   useEffect(() => {
     if (!connected || !channel || !chatId) return
     const controller = new AbortController()
@@ -423,7 +420,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     setJoiningChat(true)
     try {
       await post(`${path}/actions/join`, { chat_id: chat.id, values: {} })
-      setChatInfo((prior) => prior ? { ...prior, is_member: true } : prior)
+      setChatInfo((prior) => prior?.id === chat.id ? { ...prior, is_member: true } : prior)
       setChatListRevision((value) => value + 1)
       notify(channel ? `已加入频道「${chat.title}」` : `已加入群组「${chat.title}」`)
     } catch (failure) { notify(errorText(failure), 'error') }
@@ -535,7 +532,9 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     setOlder(null)
     setSponsored([])
     setTopicId(topic)
-    if (next.id !== chatId) setTopics(null)
+    if (next.id !== chatId || topic !== topicId) setTopicName('')
+    if (next.id !== chatId) setTopicsOpen(false)
+    setBotPicker(false)
     setSearchText('')
     setGlobalResults(null)
     if (text) void findDraft(draftEntries, draftPath(path, next.id, topic))?.seed(text)
@@ -590,12 +589,17 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     finally { setChangingPin(false) }
   }
 
-  function toggleInfoSidebar() {
-    setShowInfo((prior) => {
-      const next = !prior
-      try { localStorage.setItem(CHAT_INFO_KEY, next ? '1' : '0') } catch { /* ignore */ }
-      return next
-    })
+  function showDetails(visible: boolean) {
+    setShowInfo(visible)
+    if (window.matchMedia('(max-width: 740px)').matches) return
+    try { localStorage.setItem(CHAT_INFO_KEY, visible ? '1' : '0') } catch { /* Ignore storage errors. */ }
+  }
+  function toggleInfoSidebar() { showDetails(!showInfo) }
+
+  function chooseTopic(id: number | null, name = '') {
+    if (chat && id !== topicId) selectChat(chat, null, id)
+    setTopicName(name)
+    if (window.matchMedia('(max-width: 1120px)').matches) setShowInfo(false)
   }
 
   async function toggleChatMute(targetId: number, muted: boolean) {
@@ -999,6 +1003,8 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     {fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
   </button>
   const infoOpen = Boolean(connected && chat && showInfo)
+  const isForum = Boolean(chat?.view_as_topics || (chatInfo?.id === chatId && chatInfo?.is_forum))
+  const secret = chat?.type['@type'] === 'chatTypeSecretChat' || chat?.type['@type'] === 'chatTypeSecret'
   return <>
     <section className="page-title chat-title"><div><h1>Telegram 对话</h1><p>切换账号，在所选代理出口下收发消息。</p></div>
       <div className="chat-title-actions">
@@ -1048,7 +1054,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
         </div>
       </nav> : null}
       <aside className="chat-list">
-        <div className="chat-identity"><Avatar name={account.name} circle /><div><label htmlFor="chat-account">当前账号</label>
+        <div className="chat-identity"><ChatAvatar path={`/accounts/${state.id}`} name={state.name} fileId={state.photo_file_id} size="sm" /><div><label htmlFor="chat-account">当前账号</label>
           <select id="chat-account" value={account.id} onChange={(event) => onSelect(event.target.value)}>{accounts.map((candidate) =>
             <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</select></div><StatusPill status={state.status} />
           <span className={connected && chat ? 'chat-list-fullscreen-mobile' : undefined}>{fullscreenControl}</span>
@@ -1080,12 +1086,10 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
               <div className="chat-heading-name"><h2>{chat.title}</h2><span>{chatSubtitle}</span></div>
             </button>
             <div className="chat-heading-actions">
-              {chat.view_as_topics ? <button className="button secondary compact" onClick={() => {
-                void post<{ topics: { info: { forum_topic_id: number; name: string } }[] }>(`${path}/actions/forums`, { chat_id: chatId, values: { query: '' } })
-                  .then((result) => setTopics(result.topics ?? [])).catch((error: unknown) => notify(errorText(error), 'error'))
-              }}>话题</button> : null}
+              {isForum ? <button type="button" className="icon-button" title="群组话题" aria-label="群组话题"
+                onClick={() => setTopicsOpen(true)}><MessagesSquare size={18} /></button> : null}
               <button className="icon-button" aria-label="搜索当前对话" title="搜索当前对话" onClick={() => { setHistorySearch((value) => !value); setSearchText('') }}><Search size={18} /></button>
-              <button className={`icon-button${showInfo ? ' pressed' : ''}`} aria-label="对话信息栏" aria-pressed={showInfo} title="对话信息栏"
+              <button className={`icon-button chat-info-toggle${showInfo ? ' pressed' : ''}`} aria-label="对话信息栏" aria-pressed={showInfo} title="对话信息栏"
                 onClick={toggleInfoSidebar}><PanelRight size={18} /></button>
               {fullscreenControl}
               <button type="button" className="icon-button" aria-label="更多对话操作" title="更多对话操作" onClick={(event) => {
@@ -1093,30 +1097,40 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
                 openContextMenu(headerMenuRef.current, rect.right - 170, rect.bottom + 4)
               }}><Ellipsis size={20} /></button>
               <div ref={headerMenuRef} popover="auto" className="action-popover" aria-label="更多对话操作">
+                <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); showDetails(true) }}>
+                  <PanelRight size={15} />查看对话资料
+                </button>
                 <button type="button" disabled={mutingChat} onClick={() => { headerMenuRef.current?.hidePopover(); void toggleChatMute(chat.id, !chatMuted) }}>
                   {chatMuted ? <Bell size={15} /> : <BellOff size={15} />}{chatMuted ? '取消静音' : '静音对话'}
                 </button>
                 <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); setSelection(selection ? null : new Set()); batchOperation.current = null }}>
                   <ListChecks size={15} />{selection ? '退出批量选择' : '批量选择消息'}
                 </button>
-                {chat.type['@type'] !== 'chatTypeSecretChat' ? <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); setScheduledChat(chat) }}>
+                {!secret ? <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); setScheduledChat(chat) }}>
                   <Clock3 size={15} />查看定时消息
                 </button> : null}
-                {chat.type['@type'] !== 'chatTypeSecretChat' ? <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); setStoryLibrary({ label: chat.title, id: chat.id }) }}>
+                {!secret ? <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); setStoryLibrary({ label: chat.title, id: chat.id }) }}>
                   <ImagePlus size={15} />查看对话故事
                 </button> : null}
-                <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); setInitialAction(undefined); setChatTools(true) }}>
-                  <Settings2 size={15} />全部管理工具
-                </button>
+                {!secret ? <>
+                  <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); setStory(true) }}>
+                    <ImagePlus size={15} />发布故事
+                  </button>
+                  <button type="button" onClick={() => { headerMenuRef.current?.hidePopover(); setMini(true) }}>
+                    <Globe2 size={15} />打开小程序
+                  </button>
+                  <button type="button" disabled={sending || flooded || Boolean(editing)}
+                    onClick={() => { headerMenuRef.current?.hidePopover(); setBotPicker(true) }}>
+                    <Bot size={15} />内联机器人
+                  </button>
+                </> : null}
               </div>
             </div></div>
           <div className="chat-mobile-exit">{exitReadout}</div>
-          {topics ? <div className="chat-search"><select aria-label="切换话题" value={topicId ?? ''} onChange={(event) => {
-            const next = Number(event.target.value) || null
-            if (next === topicId) return
-            resetComposer(); setTopicId(next); setHistory([]); setHighlighted(null); setOlder(null)
-          }}>
-            <option value="">全部话题</option>{topics.map(({ info }) => <option key={info.forum_topic_id} value={info.forum_topic_id}>{info.name}</option>)}</select></div> : null}
+          {topicId ? <div className="chat-current-topic">
+            <button type="button" onClick={() => setTopicsOpen(true)}><MessagesSquare size={16} />{topicName || '当前话题'}</button>
+            <button type="button" aria-label="返回全部话题" onClick={() => chooseTopic(null)}><X size={16} /></button>
+          </div> : null}
           {chat.type['@type'] !== 'chatTypeSecretChat' ? <PinnedMessages key={`${chat.id}:${topicId ?? ''}`}
             path={path} chatId={chat.id} topic={topicId} revision={pinRevision} onJump={jumpToPin} /> : null}
           {historySearch ? <div className="chat-search"><label className="search-field"><Search size={15} /><input autoFocus aria-label="关键词" placeholder="输入关键词" value={searchText}
@@ -1143,7 +1157,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
                   <MessageBubble path={path} message={message}
                     sender={sender}
                     showSender={isGroupChat && !message.is_outgoing && !samePrev}
-                    showAvatar={isGroupChat && !message.is_outgoing && !sameNext}
+                    avatarSlot={isGroupChat && !message.is_outgoing ? (sameNext ? 'empty' : 'visible') : undefined}
                     grouped={samePrev}
                     selected={selection?.has(message.id)} highlighted={highlighted?.id === message.id}
                     onSelect={() => toggleMessage(message.id)} onInfo={() => setMessageInfo(message)}
@@ -1244,23 +1258,8 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
                   ) : null}
                   <button type="button" className="icon-button" aria-label="关闭内联结果" onClick={() => setInlineBot(null)}><X size={15} /></button>
                 </div>
-                {inlineBot.results.length ? (
-                  <div className="inline-bot-results">
-                    {inlineBot.results.map((item) => {
-                      const file = item.thumbnail?.file ?? item.animation?.thumbnail?.file ?? item.video?.thumbnail?.file ?? item.photo?.sizes[0]?.photo
-                      return (
-                        <button key={item.id} type="button" className="inline-bot-card" disabled={sendingInline}
-                          onClick={() => void sendInlineResult(item)}>
-                          {file ? <img src={`/api${path}/files/${file.id}?inline=true`} alt="" loading="lazy" /> : null}
-                          <span>
-                            <strong>{item.title || item.description || item.url || '发送结果'}</strong>
-                            {item.title && item.description ? <small>{item.description}</small> : null}
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                ) : null}
+                {inlineBot.results.length ? <InlineResults path={path} items={inlineBot.results}
+                  disabled={sendingInline || inlineBot.loading} onSend={sendInlineResult} /> : null}
               </div>
             ) : null}
             <form className={`compose-form${hasComposerContent ? ' has-content' : ''}`} onSubmit={(event) => void send(event)}>
@@ -1335,6 +1334,8 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
                     onClick={() => { setAttachSheet(false); setMini(true) }}><Globe2 size={20} /><span>小程序</span></button>
                   <button type="button" className="mobile-sheet-tile"
                     onClick={() => { setAttachSheet(false); setStory(true) }}><ImagePlus size={20} /><span>发布故事</span></button>
+                  {!secret ? <button type="button" className="mobile-sheet-tile" disabled={flooded || Boolean(editing)}
+                    onClick={() => { setAttachSheet(false); setBotPicker(true) }}><Bot size={20} /><span>内联机器人</span></button> : null}
                   <button type="button" className="mobile-sheet-tile"
                     onClick={() => setAttachSheet(false)}><X size={20} /><span>关闭</span></button>
                 </div>
@@ -1346,16 +1347,18 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
             <button className="button secondary" onClick={() => setMini(true)}><Globe2 size={16} />打开小程序</button>
             <button className="button secondary" onClick={() => setStory(true)}><ImagePlus size={16} />发布故事</button></div></div>}
       </div>
-      {infoOpen && chat ? <ChatInfoSidebar path={path} chat={chat} info={chatInfo} loading={loadingInfo} muting={mutingChat}
-        onClose={toggleInfoSidebar}
+      {infoOpen && chat ? <ChatInfoSidebar key={chat.id} path={path} chat={chat} info={chatInfo?.id === chat.id ? chatInfo : null} loading={loadingInfo} muting={mutingChat}
+        onClose={toggleInfoSidebar} onRetry={() => setInfoRevision((v) => v + 1)}
         onToggleMute={(muted) => void toggleChatMute(chat.id, muted)}
-        onOpenAction={(actionId) => { setInitialAction(actionId); setChatTools(true) }}
+        onSearch={() => { setHistorySearch(true); setSearchText(''); setShowInfo(false) }}
+        onTopics={() => setTopicsOpen(true)}
         onScheduled={() => setScheduledChat(chat)}
-        onJumpToMessage={(message) => jumpToPin(message)}
+        onJumpToMessage={(message) => { setShowInfo(false); jumpToPin(message) }}
         onStory={() => setStoryLibrary({ label: chat.title, id: chat.id })}
         onMini={() => setMini(true)}
         onOpenDirectChat={(direct) => {
           setChats((old) => [direct, ...old.filter((item) => item.id !== direct.id)])
+          setShowInfo(false)
           selectChat(direct)
         }}
         onChatUpdated={(patch) => {
@@ -1363,7 +1366,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
             setChat((prior) => prior && prior.id === chat.id ? { ...prior, title: patch.title! } : prior)
             setChats((old) => old.map((item) => item.id === chat.id ? { ...item, title: patch.title! } : item))
           }
-          setChatInfo((prior) => prior ? {
+          setChatInfo((prior) => prior && prior.id === chat.id ? {
             ...prior,
             ...(patch.title !== undefined ? { title: patch.title } : {}),
             ...(patch.description !== undefined ? { description: patch.description } : {}),
@@ -1371,10 +1374,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
             ...(patch.inviteLink !== undefined ? { invite_link: patch.inviteLink } : {}),
           } : prior)
         }}
-        onJoinedChat={() => {
-          setChatInfo((prior) => prior ? { ...prior, is_member: true } : prior)
-          setChatListRevision((value) => value + 1)
-        }}
+        joining={joiningChat} onJoin={joinCurrentChat}
         onLeftChat={() => {
           const leftId = chat.id
           setChat(null)
@@ -1382,13 +1382,6 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
           setMobileChat(false)
           setChats((old) => old.filter((item) => item.id !== leftId))
           setChatListRevision((value) => value + 1)
-        }}
-        onSelectTopic={(next) => {
-          resetComposer()
-          setTopicId(next)
-          setHistory([])
-          setHighlighted(null)
-          setOlder(null)
         }}
         notify={notify} /> : null}
       {connected && drawerOpen ? <TelegramDrawer
@@ -1429,10 +1422,10 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       onLink={(url, write) => { setAccountPanel(null); void openExternal(url, write) }}
       onInvoice={(source) => { setAccountPanel(null); setInvoice(source) }}
       onLogout={logoutSession} notify={notify} /> : null}
-    {chatTools ? <ChatTools path={path} chatId={chatId ?? null} topic={topicId} initialAction={initialAction}
-      onClose={() => setChatTools(false)}
-      onScheduled={chat ? () => { setChatTools(false); setScheduledChat(chat) } : undefined}
-      onMini={() => { setChatTools(false); setMini(true) }} onStory={() => { setChatTools(false); setStory(true) }} onLink={setLink} /> : null}
+    {topicsOpen && chat ? <ForumTopicsModal key={chat.id} path={path} chatId={chat.id} selectedId={topicId}
+      onSelectTopic={chooseTopic} onClose={() => setTopicsOpen(false)} notify={notify} /> : null}
+    {botPicker && chat ? <InlineBotPicker key={chat.id} path={path} chatId={chat.id} title={chat.title} topic={topicId}
+      onClose={() => setBotPicker(false)} onSent={() => { setBotPicker(false); void loadHistory() }} /> : null}
     {mini ? <Modal title="打开 Telegram 小程序" onClose={() => setMini(false)}>
       <MiniAppForm path={path} chatId={chatId ?? null} onOpen={(page) => { setMini(false); setWeb(page) }}
         onLink={(url, write) => { setMini(false); void openExternal(url, write) }} />
@@ -1453,7 +1446,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       chooseAttachment(file, 'photo'); setCrop(false)
     }} /> : null}
     {profile ? <Modal title="Telegram 资料" description={profile.title} onClose={() => setProfile(null)}>
-      <Avatar name={profile.title} /><div className="modal-actions"><button className="button secondary"
+      <ChatAvatar path={path} name={profile.title} fileId={profile.photo?.small?.id} size="lg" /><div className="modal-actions"><button className="button secondary"
         onClick={() => { selectChat(profile); setProfile(null) }}>打开对话</button></div></Modal> : null}
     {invite ? <Modal title="Telegram 邀请" description={invite.title} onClose={() => setInvite(null)}>
       {invite.member_count !== undefined ? <p>{invite.member_count} 位成员</p> : null}

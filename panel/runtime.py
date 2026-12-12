@@ -269,10 +269,13 @@ class AccountPool:
             status = "online"
         else:
             status = "connecting"
+        user = view.get("user") if view and status == "online" else None
+        photo = ((user or {}).get("profile_photo") or {}).get("small") or {}
         egress = view.get("egress") if self.settings.mode == "demo" and status == "online" else None
         return {
             "status": status,
             "auth": view["auth"] if view else None,
+            "photo_file_id": photo.get("id"),
             "egress": egress,
             "reason": (route.reason if route else None) or (egress or {}).get("reason") or (view or {}).get("failure") or failure_reason,
             "flood_until": (view or {}).get("flood_until"),
