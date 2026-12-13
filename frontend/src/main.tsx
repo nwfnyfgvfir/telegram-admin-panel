@@ -1,11 +1,12 @@
 import { StrictMode, Suspense, lazy, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowRight, ArrowUpRight, Cable, CheckCircle2, ChevronRight, CircleAlert, Layers3, LogOut, Menu, MessageCircle, Network, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from 'lucide-react'
+import { Activity, ArrowRight, ArrowUpRight, Cable, CheckCircle2, ChevronRight, CircleAlert, HardDrive, Layers3, LogOut, Menu, MessageCircle, Network, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from 'lucide-react'
 import { Accounts, AccountEditor } from './Accounts'
 import { Gateways } from './Gateways'
 import { NotificationControl } from './NotificationControl'
 import { AdminSecurity } from './AdminSecurity'
 import { ProxyNodes } from './ProxyNodes'
+import { Storage } from './Storage'
 import { ThemeControl, useTheme } from './ThemeControl'
 import { api, errorText, post, type Account, type Notify, type Session, type Workspace } from './api'
 import { Avatar, Err } from './ui'
@@ -14,10 +15,11 @@ import './styles.css'
 const Chats = lazy(() => import('./Chats'))
 const logoMark = new URL('./assets/workspace-logo.png', import.meta.url).href
 const GITHUB_REPO_URL = 'https://github.com/nwfnyfgvfir/telegram-admin-panel'
-type View = 'accounts' | 'chats' | 'gateways' | 'nodes'
+type View = 'accounts' | 'chats' | 'gateways' | 'nodes' | 'storage'
 const NAV = [
   { key: 'accounts', name: '账号管理', icon: Layers3 },
   { key: 'chats', name: 'Telegram 对话', icon: MessageCircle },
+  { key: 'storage', name: '存储空间', icon: HardDrive },
   { key: 'gateways', name: 'Resin 网关', icon: Cable },
   { key: 'nodes', name: '代理节点池', icon: Network },
 ] satisfies { key: View; name: string; icon: typeof Layers3 }[]
@@ -226,6 +228,7 @@ function App() {
       </header>
       <main className={`main-content ${view === 'chats' ? 'chat-content' : ''}`}>
         {data ? view === 'accounts' ? <Accounts data={data} demo={session.demo} onNew={() => setEditor('new')} onOpen={openAccount} onDetails={setEditor} onChange={() => void refresh()} notify={notify} />
+          : view === 'storage' ? <Storage accounts={data.accounts} preferred={focus} onOpen={openAccount} />
           : view === 'gateways' ? <Gateways data={data} onChange={() => void refresh()} notify={notify} />
           : view === 'nodes' ? <ProxyNodes data={data} onChange={() => void refresh()} notify={notify} />
           : <Suspense fallback={<div className="boot">加载对话…</div>}><Chats data={data} selected={focus} onSelect={setFocus} notify={notify} onAccountSettings={setEditor} /></Suspense>

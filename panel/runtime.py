@@ -106,6 +106,9 @@ class RemoteRuntime:
     async def upload_state(self, account_id: str, upload_id: str) -> dict:
         return await self.request("GET", f"{self.telegram(account_id)}/uploads/{upload_id}")
 
+    async def stale_uploads(self, account_id: str, clear: bool) -> dict:
+        return await self.request("POST", f"{self.telegram(account_id)}/stale-uploads", params={"clear": clear}, timeout=120)
+
     async def prepare(self, account_id: str, path: str, edit: MediaEdit) -> dict:
         return await self.request("POST", f"{self.telegram(account_id)}/media", json={"path": path, **edit.model_dump()}, timeout=130)
 

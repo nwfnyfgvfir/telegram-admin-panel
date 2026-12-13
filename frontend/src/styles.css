@@ -1061,6 +1061,10 @@ button.conversation-message:hover { background: var(--hover); }
 .message-row { display: flex; align-items: flex-end; gap: 6px; margin: 7px 0 0; }
 .message-row.grouped { margin-top: 2px; }
 .message-row.outgoing { flex-direction: row-reverse; }
+.sender-profile-link { display: block; background: transparent; border: 0; padding: 0; cursor: pointer; text-align: left; }
+.message-sender-avatar .sender-profile-link { border-radius: 50%; }
+.message-sender-avatar .sender-profile-link:hover { box-shadow: 0 0 0 2px var(--green); }
+.message-sender-name:hover { text-decoration: underline; }
 .message-sender-avatar { width: 34px; flex: 0 0 34px; display: flex; align-items: flex-end; }
 .message-sender-name { font-size: 12px; font-weight: 700; margin-bottom: 3px; line-height: 1.25; }
 .sender-tone-0 { color: #2a8fa0; }

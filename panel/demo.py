@@ -122,10 +122,22 @@ class DemoRuntime:
         return await self.upload_directory(account).write(upload_id, filename, stream, offset, total)
 
     async def upload_state(self, account: str, upload_id: str) -> dict:
-        return self.upload_directory(account).state(upload_id)
+        return await self.upload_directory(account).resume(upload_id)
+
+    async def stale_uploads(self, account: str, clear: bool) -> dict:
+        # Uploaded originals are also the demo's backing store for messages and stories.
+        protected = {path for (owner, _), path in self.files.items() if owner == account}
+        return await self.upload_directory(account).stale_files(clear, protected)
 
     async def prepare(self, account: str, path: str, edit: MediaEdit) -> dict:
+        await self.upload_directory(account).begin_edit(path)
         return await prepare_media(self.directory / account, path, edit)
+
+    def cached_file(self, account: str, file_id: int) -> Path | None:
+        path = self.files.get((account, file_id))
+        if path and not path.exists() and file_id in (DEMO_GIF_ID, DEMO_STICKER_ID):
+            self.picker_media(account)
+        return path
 
     def picker_media(self, account: str) -> tuple[dict, dict]:
         directory = self.directory / account / "media"
@@ -209,6 +221,17 @@ class DemoRuntime:
         chat_id = body.get("chat_id", CHAT_FIXTURES[0][0])
         chat_key = (account_id, chat_id)
         history = self.history(account_id, chat_id)
+        if method in {"getStorageStatistics", "optimizeStorage"}:
+            selected = {item["@type"] for item in body.get("file_types", [])}
+            items = []
+            for ident, kind in ((DEMO_STICKER_ID, "fileTypeSticker"), (DEMO_GIF_ID, "fileTypeAnimation")):
+                path = self.files.get((account_id, ident))
+                if not path or not path.is_file() or (selected and kind not in selected):
+                    continue
+                items.append({"file_type": {"@type": kind}, "size": path.stat().st_size, "count": 1})
+                if method == "optimizeStorage":
+                    path.unlink()
+            return {"by_chat": [{"by_file_type": items}], "count": len(items), "size": sum(i["size"] for i in items)}
         if method in {"parseMarkdown", "getMarkdownText"}:
             return json.loads(tdjson.td_execute(json.dumps(body).encode()))
         if method in {"getChats", "searchChats", "searchChatsOnServer", "searchPublicChats"}:

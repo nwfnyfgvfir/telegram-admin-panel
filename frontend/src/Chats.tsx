@@ -21,6 +21,24 @@ import { TelegramDrawer } from './TelegramDrawer'
 import { TelegramLogin } from './TelegramLogin'
 import { browserLink, ChatAvatar, dateLabel, Empty, Err, ExitValue, messageDayKey, messageDayLabel, Modal, openContextMenu, StatusPill } from './ui'
 
+function useChatVisibility(mobileChat: boolean, showInfo: boolean) {
+  const [visible, setVisible] = useState(!document.hidden)
+  const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 740px)').matches)
+  useEffect(() => {
+    const update = () => {
+      setVisible(!document.hidden)
+      setMobile(window.matchMedia('(max-width: 740px)').matches)
+    }
+    window.addEventListener('resize', update)
+    document.addEventListener('visibilitychange', update)
+    return () => {
+      window.removeEventListener('resize', update)
+      document.removeEventListener('visibilitychange', update)
+    }
+  }, [])
+  return visible && (!mobile || (mobileChat && !showInfo))
+}
+
 const CHAT_INFO_KEY = 'telegram-panel-chat-info'
 function savedShowInfo(): boolean {
   if (window.matchMedia('(max-width: 740px)').matches) return false
@@ -37,6 +55,48 @@ const CHAT_ACTIONS: Record<string, string> = {
   chatActionUploadingPhoto: '正在发送图片…',
   chatActionUploadingDocument: '正在发送文件…',
   chatActionChoosingSticker: '正在选择贴纸…',
+}
+
+type SenderTarget = SenderInfo & { id: number; user: boolean }
+
+function SenderProfile({ path, target, close, open }: {
+  path: string; target: SenderTarget; close: () => void; open: (chat: Chat) => void
+}) {
+  const [info, setInfo] = useState<Pick<ChatInfo, 'username' | 'description' | 'status_text' | 'photo_file_id'>>()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    void api<NonNullable<typeof info>>(`${path}/${target.user ? 'users' : 'chats'}/${target.id}/info`, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setInfo(data) })
+      .catch(e => { if (!controller.signal.aborted) setError(errorText(e)) })
+    return () => controller.abort()
+  }, [path, target])
+
+  async function start() {
+    setBusy(true)
+    try {
+      const chat = target.user
+        ? await post<Chat>(`${path}/actions/new_direct`, { values: { user_id: target.id } })
+        : await api<Chat>(`${path}/chats/${target.id}`)
+      open(chat)
+    } catch (e) { setError(errorText(e)); setBusy(false) }
+  }
+
+  return <Modal title={target.user ? '个人资料' : '对话资料'} onClose={() => { if (!busy) close() }}>
+    <div className="form">
+      <div className="chat-info-hero">
+        <ChatAvatar path={path} name={target.name} fileId={info?.photo_file_id ?? target.photo_id} size="lg" />
+        <div className="chat-info-hero-meta"><h4>{target.name}</h4>
+          <span>{info?.status_text || (!info && !error ? '正在读取资料…' : '')}</span>
+        </div>
+      </div>
+      {info?.username ? <div className="native-status-row"><span>用户名</span><strong>@{info.username}</strong></div> : null}
+      {info?.description ? <div className="chat-info-bio"><p>{info.description}</p><small>简介</small></div> : null}
+      <Err message={error} />
+      <button className="button primary" disabled={busy} onClick={start}><MessageCircle size={16} />{target.user ? '发起私聊' : '打开对话'}</button>
+    </div>
+  </Modal>
 }
 
 function senderKey(message: Message): string | null {
@@ -163,6 +223,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const [startingBot, setStartingBot] = useState(false)
   const [link, setLink] = useState<string | null>(null)
   const [invite, setInvite] = useState<{ url: string; title: string; member_count?: number; creates_join_request: boolean } | null>(null)
+  const [senderTarget, setSenderTarget] = useState<SenderTarget | null>(null)
   const [profile, setProfile] = useState<Chat | null>(null)
   const [messageInfo, setMessageInfo] = useState<Message | null>(null)
   const [highlighted, setHighlighted] = useState<Message | null>(null)
@@ -214,7 +275,23 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const historyById = new Map(history.map((message) => [message.id, message]))
   const draftUnavailable = !cloud.view.loaded || cloud.view.unsupported
   const channel = chat?.type.is_channel ?? false
-  const lastId = history[0]?.id
+  const lastId = history[0]?.chat_id === chatId ? history[0]?.id : undefined
+  const chatVisible = useChatVisibility(mobileChat, showInfo)
+  const [historyRevision, setHistoryRevision] = useState(0)
+  const refreshHistory = () => setHistoryRevision(value => value + 1)
+  const searchTimer = useRef<number | undefined>(undefined)
+  const activeHistory = useRef({ chatId, topicId, phrase })
+  useLayoutEffect(() => {
+    activeHistory.current = { chatId, topicId, phrase }
+    return () => window.clearTimeout(searchTimer.current)
+  }, [chatId, topicId, phrase])
+
+  function addSent(message: Message) {
+    const active = activeHistory.current
+    if (message.chat_id !== active.chatId || chatId !== active.chatId || topicId !== active.topicId) return
+    if (active.phrase) { refreshHistory(); return }
+    setHistory(old => [message, ...old.filter(item => item.id !== message.id)])
+  }
 
   const closeDiagnostics = useCallback(() => {
     setState((prior) => ({ ...prior, diagnostics_enabled: false }))
@@ -267,6 +344,8 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const loadHistory = useCallback(async (before = 0, signal?: AbortSignal) => {
     if (!chatId) return
     const view = chatView.current
+    const active = activeHistory.current
+    const current = () => !signal?.aborted && chatView.current === view && activeHistory.current === active
     if (!before) setChatError('')
     setLoadingHistory(true)
     const oldHeight = messagesRef.current?.scrollHeight ?? 0
@@ -275,7 +354,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       const around = !before && !phrase && highlighted?.chat_id === chatId ? `&around=${highlighted.id}` : ''
       const result = await api<{ items: Message[]; next: number | null; senders?: Record<string, SenderInfo> }>(
         `${path}/chats/${chatId}/history?before=${before}&query=${encodeURIComponent(phrase)}${topic}${around}`, { signal })
-      if (signal?.aborted || chatView.current !== view) return
+      if (!current()) return
       setOlder(result.next === before ? null : result.next)
       if (result.senders) setSenders((old) => before ? { ...old, ...result.senders } : { ...result.senders })
       setHistory((old) => {
@@ -286,14 +365,14 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
         return result.items
       })
       requestAnimationFrame(() => {
-        if (signal?.aborted || chatView.current !== view) return
+        if (!current()) return
         const list = messagesRef.current
         const target = around && highlighted ? list?.querySelector(`[data-message="${highlighted.id}"]`) : null
         if (target) target.scrollIntoView({ block: 'center' })
         else if (list) list.scrollTop = before ? list.scrollHeight - oldHeight : list.scrollHeight
       })
-    } catch (error) { if (!signal?.aborted && chatView.current === view) setChatError(errorText(error)) }
-    finally { if (!signal?.aborted && chatView.current === view) setLoadingHistory(false) }
+    } catch (error) { if (current()) setChatError(errorText(error)) }
+    finally { if (current()) setLoadingHistory(false) }
   }, [chatId, highlighted, path, phrase, topicId])
 
   useEffect(() => {
@@ -309,35 +388,20 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     return () => controller.abort()
   }, [connected, loadFolders])
   useEffect(() => {
-    if (!connected || !chatId) return
-    let opened = false
-    const sync = () => {
-      const visible = !document.hidden
-      if (visible && !opened) {
-        opened = true
-        void post(`${path}/chats/${chatId}/open`).catch(() => undefined)
-      } else if (!visible && opened) {
-        opened = false
-        void post(`${path}/chats/${chatId}/close`).catch(() => undefined)
-      }
-    }
-    sync()
-    document.addEventListener('visibilitychange', sync)
-    return () => {
-      document.removeEventListener('visibilitychange', sync)
-      if (opened) void post(`${path}/chats/${chatId}/close`).catch(() => undefined)
-    }
-  }, [chatId, connected, path])
+    if (!connected || !chatId || !chatVisible || document.hidden) return
+    void post(`${path}/chats/${chatId}/open`).catch(() => undefined)
+    return () => { void post(`${path}/chats/${chatId}/close`).catch(() => undefined) }
+  }, [chatId, connected, path, chatVisible])
   useEffect(() => {
     if (!connected || !chatId) return
     const controller = new AbortController()
     void loadHistory(0, controller.signal)
     return () => controller.abort()
-  }, [chatId, connected, loadHistory])
+  }, [chatId, connected, loadHistory, historyRevision])
   useEffect(() => {
-    if (!connected || !chatId || !lastId || phrase) return
+    if (!connected || !chatId || !lastId || phrase || highlighted || !chatVisible || document.hidden) return
     void post(`${path}/chats/${chatId}/read`, { message_ids: [lastId] }).catch(() => undefined)
-  }, [chatId, connected, lastId, path, phrase])
+  }, [chatId, connected, lastId, path, phrase, highlighted, chatVisible])
   useEffect(() => {
     if (!connected || !chatId) { setChatInfo(null); return }
     const controller = new AbortController()
@@ -359,14 +423,14 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   }, [channel, chatId, connected, path])
 
   useEffect(() => {
-    if (!connected || !chatId || editing) { setInlineBot(null); return }
+    setInlineBot(null)
+    if (!connected || !chatId || editing) return
     const match = /^@([a-zA-Z0-9_]{3,32})\s+(.*)$/s.exec(draft)
-    if (!match) { setInlineBot(null); return }
+    if (!match) return
     const [, botName, botQuery] = match
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      setInlineBot((prev) => prev && prev.bot === botName ? { ...prev, query: botQuery, loading: true }
-        : { bot: botName, query: botQuery, bot_user_id: 0, inline_query_id: '', results: [], next_offset: '', loading: true })
+      setInlineBot({ bot: botName, query: botQuery, bot_user_id: 0, inline_query_id: '', results: [], next_offset: '', loading: true })
       void api<{ available: boolean; bot_user_id?: number; inline_query_id?: string; results?: InlineBotResult[]; next_offset?: string }>(
         `${path}/inline-query?bot=${encodeURIComponent(botName)}&chat_id=${chatId}&query=${encodeURIComponent(botQuery)}`,
         { signal: controller.signal },
@@ -381,38 +445,44 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       }).catch(() => { if (!controller.signal.aborted) setInlineBot(null) })
     }, 300)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [chatId, connected, draft, editing, path])
+  }, [chatId, connected, draft, editing, path, topicId])
 
   async function sendInlineResult(item: InlineBotResult) {
     if (!inlineBot || !chatId || sendingInline) return
+    const view = chatView.current
+    const entry = cloud.entry
+    const mark = entry?.sendMark()
     setSendingInline(true)
     try {
       await post(`${path}/actions/send_inline`, {
         chat_id: chatId, forum_topic: topicId,
         values: { query_id: inlineBot.inline_query_id, result_id: item.id },
       })
-      setInlineBot(null)
-      changeComposer({ text: '' })
-      void loadHistory()
+      // Only consume the exact draft that initiated the send.
+      entry?.clearAfterSend(mark)
+      if (chatView.current !== view) return
+      setInlineBot(current => current === inlineBot ? null : current)
+      refreshHistory()
     } catch (failure) { notify(errorText(failure), 'error') }
     finally { setSendingInline(false) }
   }
 
   async function loadMoreInline() {
     if (!inlineBot || !inlineBot.next_offset || !chatId || inlineBot.loading) return
-    setInlineBot((prev) => prev ? { ...prev, loading: true } : null)
+    const pending = { ...inlineBot, loading: true }
+    setInlineBot(pending)
     try {
       const res = await api<{ available: boolean; inline_query_id?: string; results?: InlineBotResult[]; next_offset?: string }>(
         `${path}/inline-query?bot=${encodeURIComponent(inlineBot.bot)}&chat_id=${chatId}&query=${encodeURIComponent(inlineBot.query)}&offset=${encodeURIComponent(inlineBot.next_offset)}`,
       )
-      setInlineBot((prev) => prev ? {
+      setInlineBot((prev) => prev === pending ? {
         ...prev,
         inline_query_id: res.inline_query_id ?? prev.inline_query_id,
         results: res.results ?? [],
         next_offset: res.next_offset ?? '',
         loading: false,
-      } : null)
-    } catch { setInlineBot((prev) => prev ? { ...prev, loading: false } : null) }
+      } : prev)
+    } catch { setInlineBot((prev) => prev === pending ? inlineBot : prev) }
   }
 
   async function joinCurrentChat() {
@@ -448,6 +518,11 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     }
     if (item.chat_id === chatId && ((item['@type'] === 'updateChatDraftMessage' && !topicId)
         || (item['@type'] === 'updateForumTopic' && item.forum_topic_id === topicId))) void cloud.entry?.refresh()
+    // Search results come from Telegram's search index, never from the unfiltered stream.
+    const refreshSearch = () => {
+      window.clearTimeout(searchTimer.current)
+      searchTimer.current = window.setTimeout(refreshHistory, 350)
+    }
     if (item.message && !item.message.scheduling_state && item.message.chat_id === chatId
         && (!topicId || item.message.topic_id?.forum_topic_id === topicId)) {
       const incoming = item.message
@@ -455,14 +530,16 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
           && !(chat?.notification_settings?.mute_for && chat.notification_settings.mute_for > 0) && isSoundAllowed()) {
         playMessageSound()
       }
-      setHistory((old) => highlighted && !old.some(({ id }) => id === incoming.id || id === item.old_message_id) ? old
+      if (phrase) refreshSearch()
+      else setHistory((old) => highlighted && !old.some(({ id }) => id === incoming.id || id === item.old_message_id) ? old
         : [incoming, ...old.filter((previous) => previous.id !== incoming.id && previous.id !== item.old_message_id)]
           .sort((a, b) => b.date - a.date || b.id - a.id))
     } else if (item.chat_id === chatId && item['@type'] === 'updateDeleteMessages') {
       setHistory((old) => old.filter((message) => !item.message_ids?.includes(message.id)))
     } else if (item.chat_id === chatId && item['@type'] === 'updateMessageContent' && item.new_content) {
       const content = item.new_content
-      setHistory((old) => old.map((message) => message.id === item.message_id ? { ...message, content } : message))
+      if (phrase) refreshSearch()
+      else setHistory((old) => old.map((message) => message.id === item.message_id ? { ...message, content } : message))
     } else if (item.chat_id === chatId && item['@type'] === 'updateMessageInteractionInfo') {
       setHistory((old) => old.map((message) => message.id === item.message_id ? { ...message, interaction_info: item.interaction_info } : message))
     } else if (item.chat_id === chatId && item['@type'] === 'updateMessageIsPinned') {
@@ -542,6 +619,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
 
   function resetComposer() {
     chatView.current += 1
+    setInlineBot(null)
     setBotStart(null)
     setPinTarget(null)
     setEditing(null)
@@ -729,7 +807,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
           else { cloud.entry?.finishSend(result.message.id, early); submitted = false }
         }
         if (schedule) notify('消息已安排发送')
-        else if (chatView.current === activeView) setHistory((old) => [result.message, ...old.filter((item) => item.id !== result.message.id)])
+        else if (chatView.current === activeView) addSent(result.message)
       }
       if (chatView.current !== activeView) return
       setMarkupPreview(null)
@@ -787,7 +865,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
         url: botStart.url, chat_id: botStart.chatId, operation_id: botStart.operationId,
       })
       if (chatView.current === activeView) {
-        setHistory((old) => [message, ...old.filter((item) => item.id !== message.id)])
+        addSent(message)
         setBotStart((prior) => prior === botStart ? null : prior)
       }
     } catch (error) { notify(errorText(error), 'error') }
@@ -878,7 +956,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
         },
       )
       const sent = result.message
-      if (sent && chatView.current === activeView) setHistory((old) => [sent, ...old.filter((item) => item.id !== sent.id)])
+      if (sent && chatView.current === activeView) addSent(sent)
       if (result.web) setWeb(result.web)
       if (result.invoice) setInvoice(result.invoice)
       if (result.answer?.text) notify(result.answer.text)
@@ -897,7 +975,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
         text: command, operation_id: crypto.randomUUID(), preserve_draft: true, forum_topic: topicId,
       })
       if (chatView.current === activeView) {
-        setHistory((old) => [message, ...old.filter((item) => item.id !== message.id)])
+        addSent(message)
         requestAnimationFrame(() => {
           if (messagesRef.current) messagesRef.current.scrollTop = messagesRef.current.scrollHeight
         })
@@ -923,7 +1001,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     const view = chatView.current
     try {
       await post(`${path}/chats/${message.chat_id}/messages/${message.id}/${action}`, payload)
-      if (chatView.current === view) void loadHistory()
+      if (chatView.current === view) refreshHistory()
       return true
     } catch (error) { notify(errorText(error), 'error'); return false }
   }
@@ -935,6 +1013,30 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
   const totalUnread = chats.reduce((sum, item) => sum + ((item.notification_settings?.mute_for ?? 0) > 0 ? 0 : item.unread_count || 0), 0)
   const chatMuted = chatInfo ? chatInfo.muted : (chat?.notification_settings?.mute_for ?? 0) > 0
   const isGroupChat = Boolean(chat && chat.type['@type'] !== 'chatTypePrivate' && chat.type['@type'] !== 'chatTypeSecretChat' && !channel)
+  // The history response only includes a bounded set of senders. Live messages have no such map.
+  const missing = new Set<string>()
+  if (connected && isGroupChat) {
+    for (const message of history) {
+      if (message.is_outgoing) continue
+      const key = senderKey(message)
+      if (key && !senders[key]) missing.add(key)
+      if (missing.size === 20) break
+    }
+  }
+  const senderBatch = [...missing].join(',')
+  useEffect(() => {
+    if (!senderBatch) return
+    const controller = new AbortController()
+    const keys = senderBatch.split(',')
+    const ids = (prefix: string) => keys.filter(key => key.startsWith(prefix)).map(key => Number(key.slice(2)))
+    void api<Record<string, SenderInfo>>(`${path}/senders`, {
+      method: 'POST', signal: controller.signal,
+      body: JSON.stringify({ user_ids: ids('u:'), chat_ids: ids('c:') }),
+    }).then(result => {
+      if (!controller.signal.aborted) setSenders(old => ({ ...result, ...old }))
+    }).catch(() => { /* The avatar remains usable with the display fallback. */ })
+    return () => controller.abort()
+  }, [chatId, path, senderBatch])
   const chatSubtitle = typingText
     || (chatInfo?.member_count != null
       ? `${chatInfo.member_count.toLocaleString('zh-CN')} 位${chatInfo.is_channel ? '订阅者' : '成员'}`
@@ -1151,11 +1253,14 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
                 const samePrev = !showDay && Boolean(prev && prev.is_outgoing === message.is_outgoing && senderKey(prev) === currentSender && Math.abs(message.date - prev.date) < 300)
                 const nextDayKey = next ? messageDayKey(next.date) : null
                 const sameNext = Boolean(next && nextDayKey === dayKey && next.is_outgoing === message.is_outgoing && senderKey(next) === currentSender && Math.abs(next.date - message.date) < 300)
-                const sender = currentSender ? senders[currentSender] : undefined
+                const sender = currentSender ? senders[currentSender] ?? {
+                  name: currentSender.startsWith('u:') ? 'Telegram 用户' : 'Telegram 对话',
+                } : undefined
                 return <Fragment key={message.id}>
                   {showDay ? <div className="message-day-divider"><span>{messageDayLabel(message.date)}</span></div> : null}
                   <MessageBubble path={path} message={message}
                     sender={sender}
+                    onSender={sender && currentSender ? () => setSenderTarget({ ...sender, user: currentSender.startsWith('u:'), id: Number(currentSender.slice(2)) }) : undefined}
                     showSender={isGroupChat && !message.is_outgoing && !samePrev}
                     avatarSlot={isGroupChat && !message.is_outgoing ? (sameNext ? 'empty' : 'visible') : undefined}
                     grouped={samePrev}
@@ -1377,6 +1482,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
         joining={joiningChat} onJoin={joinCurrentChat}
         onLeftChat={() => {
           const leftId = chat.id
+          resetComposer()
           setChat(null)
           setChatInfo(null)
           setMobileChat(false)
@@ -1425,7 +1531,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     {topicsOpen && chat ? <ForumTopicsModal key={chat.id} path={path} chatId={chat.id} selectedId={topicId}
       onSelectTopic={chooseTopic} onClose={() => setTopicsOpen(false)} notify={notify} /> : null}
     {botPicker && chat ? <InlineBotPicker key={chat.id} path={path} chatId={chat.id} title={chat.title} topic={topicId}
-      onClose={() => setBotPicker(false)} onSent={() => { setBotPicker(false); void loadHistory() }} /> : null}
+      onClose={() => setBotPicker(false)} onSent={() => { setBotPicker(false); refreshHistory() }} /> : null}
     {mini ? <Modal title="打开 Telegram 小程序" onClose={() => setMini(false)}>
       <MiniAppForm path={path} chatId={chatId ?? null} onOpen={(page) => { setMini(false); setWeb(page) }}
         onLink={(url, write) => { setMini(false); void openExternal(url, write) }} />
@@ -1437,7 +1543,7 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       <StoryLibrary path={path} posterId={storyLibrary.id} />
     </Modal> : null}
     {stickerPicker && chatId ? <StickerPicker path={path} chat={chatId} topic={topicId} onClose={() => setStickerPicker(false)} onMessage={(item) => {
-      setHistory((old) => [item, ...old.filter((previous) => previous.id !== item.id)]); setStickerPicker(false)
+      addSent(item); setStickerPicker(false)
     }} onEmoji={(value) => {
       changeComposer({ text: draft + value, format: 'markdown' }); setStickerPicker(false)
     }} /> : null}
@@ -1445,6 +1551,13 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
     {crop && attachment ? <ImageCrop file={attachment} onClose={() => setCrop(false)} onApply={(file) => {
       chooseAttachment(file, 'photo'); setCrop(false)
     }} /> : null}
+    {senderTarget ? <SenderProfile path={path} target={senderTarget} close={() => setSenderTarget(null)}
+      open={(direct) => {
+        setSenderTarget(null)
+        setShowInfo(false)
+        setChats(old => [direct, ...old.filter(item => item.id !== direct.id)])
+        selectChat(direct)
+      }} /> : null}
     {profile ? <Modal title="Telegram 资料" description={profile.title} onClose={() => setProfile(null)}>
       <ChatAvatar path={path} name={profile.title} fileId={profile.photo?.small?.id} size="lg" /><div className="modal-actions"><button className="button secondary"
         onClick={() => { selectChat(profile); setProfile(null) }}>打开对话</button></div></Modal> : null}
@@ -1464,11 +1577,11 @@ function AccountChat({ account, accounts, draftEntries, onSelect, notify, onAcco
       <div className="modal-actions"><button className="button secondary" disabled={sending} onClick={() => void submitBatch()}>仅从自己删除</button>
         <button className="button danger" disabled={sending} onClick={() => void submitBatch(undefined, true)}>为所有人删除</button></div></Modal> : null}
     {poll && chatId ? <PollForm path={`${path}/chats/${chatId}`} topic={topicId} onClose={() => setPoll(false)} onSent={(message) => {
-      setHistory((old) => [message, ...old.filter((item) => item.id !== message.id)])
+      addSent(message)
       setPoll(false)
     }} /> : null}
     {extra && chatId ? <MessageContentForm path={`${path}/chats/${chatId}`} topic={topicId} reply={replyId} onClose={() => setExtra(false)} onSent={(message) => {
-      setHistory((old) => [message, ...old.filter((item) => item.id !== message.id)])
+      addSent(message)
       setExtra(false)
     }} /> : null}
     {reactionPicker ? <ReactionPicker path={path} message={history.find((item) => item.id === reactionPicker.id) ?? reactionPicker}

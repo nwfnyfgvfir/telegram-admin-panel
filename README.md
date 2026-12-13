@@ -8,6 +8,41 @@
 
 ---
 
+## 界面预览
+
+以下截图均来自本地演示环境，账号、消息和存储统计使用示例数据。点击图片可查看原图。
+
+### 电脑端
+
+**深色模式 · Telegram 对话**
+
+在同一屏查看会话列表、聊天记录和群组资料，直接管理成员与邀请链接。
+
+[![电脑端深色模式下的 Telegram 群聊和资料栏](docs/screenshots/desktop-dark.png)](docs/screenshots/desktop-dark.png)
+
+**浅色模式 · 账号管理**
+
+按分组查看账号的在线状态、代理出口和最近检测到的 IP。
+
+[![电脑端浅色模式下的账号分组与出口 IP](docs/screenshots/desktop-light.png)](docs/screenshots/desktop-light.png)
+
+**深色模式 · 存储空间**
+
+按账号查看各类媒体缓存的占用，勾选要清理的类型，预览可释放的空间。
+
+[![电脑端深色模式下的存储空间、缓存分类和预计清理大小](docs/screenshots/desktop-storage.png)](docs/screenshots/desktop-storage.png)
+
+### 手机端
+
+<p align="center">
+  <a href="docs/screenshots/mobile-dark.png"><img src="docs/screenshots/mobile-dark.png" width="31%" alt="手机端深色模式的会话列表、未读消息和账号切换"></a>
+  <a href="docs/screenshots/mobile-light.png"><img src="docs/screenshots/mobile-light.png" width="31%" alt="手机端浅色模式的群聊、置顶消息和输入栏"></a>
+  <a href="docs/screenshots/mobile-storage.png"><img src="docs/screenshots/mobile-storage.png" width="31%" alt="手机端深色模式的媒体缓存分类和清理选项"></a>
+</p>
+<p align="center">会话列表　｜　群聊　｜　存储空间</p>
+
+---
+
 ## 目录
 
 - [一、服务架构一览](#一服务架构一览)
@@ -28,7 +63,29 @@
 
 ## 一、服务架构一览
 
-正式部署通过 Compose 启动 3 个容器，HTTPS 入口由宿主机或外部 **Nginx** 反向代理到 `panel` 的本地监听端口（默认 `127.0.0.1:8000`）：
+正式部署时，Compose 运行 3 个常驻服务。宿主机或外部 **Nginx** 将 HTTPS 请求转发到 `panel` 的本地监听端口（默认 `127.0.0.1:8000`）。
+
+```mermaid
+flowchart TB
+    client["电脑 / 手机浏览器"] -->|HTTPS| nginx["外部 Nginx"]
+    subgraph panel["panel 容器"]
+        api["Web 面板与 API"] <--> db[("SQLite 状态库")]
+        relay["账号专属 SOCKS5 中继"]
+    end
+    nginx -->|127.0.0.1:8000| api
+    subgraph workers["workers 内部网络 · 禁止直连外网"]
+        tg["telegram 容器 · TDLib 进程"]
+        web["browser 容器 · 隔离 Chromium"]
+    end
+    api -.->|会话管理| tg
+    api -.->|浏览器控制| web
+    tg --> relay
+    web --> relay
+    relay -->|按账号选择出口| proxy["代理节点或 Resin 网关"]
+    proxy --> dest["Telegram / 第三方网站"]
+```
+
+虚线表示面板下发的控制请求。两个工作容器的外网流量都经过 `panel` 内的中继，使用各自账号绑定的出口。
 
 | 组件 | 职责 | 网络位置 |
 | --- | --- | --- |
@@ -73,7 +130,7 @@ chmod 600 .env
 
 ```dotenv
 # 预构建 GHCR 镜像地址与版本标签
-PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.19
+PANEL_IMAGE=ghcr.io/<你的GitHub用户名或组织>/<仓库名>:v0.1.20
 
 # 对外访问的 HTTPS 域名（不要加 https://，也不要带路径；如使用非 443 端口写 panel.example.com:8443）
 # 必须与 Nginx 的对外访问地址一致，否则登录和 WebSocket 会因 Origin 校验被拒
@@ -263,7 +320,7 @@ conda run -n telegram-admin-panel docker compose ps
 
 | 变量名 | 必填 | 格式与校验要求 | 说明与注意事项 |
 | --- | --- | --- | --- |
-| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.19` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
+| `PANEL_IMAGE` | 仅 `deploy/compose.yaml` 必填 | 镜像名与标签，如 `ghcr.io/<owner>/<repo>:v0.1.20` | 预构建镜像部署专用；根目录源码构建 `compose.yaml` 不使用此变量 |
 | `PANEL_DOMAIN` | 是 | 对外 HTTPS 主机名（如 `panel.example.com` 或 `panel.example.com:8443`） | 生成 `PANEL_PUBLIC_ORIGIN=https://<PANEL_DOMAIN>` 用于 Origin 校验与 Web Push。必须与外部 Nginx 对外地址一致，**不要**加 `https://` 或路径 |
 | `PANEL_BIND` | 否 | `<IP>:<端口>`（默认 `127.0.0.1:8000`） | `panel` 容器映射到宿主机的监听地址。默认仅监听本机回环供本机 Nginx 反代；如端口冲突可改为 `127.0.0.1:8080` |
 | `PANEL_ADMIN_USERNAME` | 否 | 字符串（默认 `admin`） | 面板管理员登录用户名 |
@@ -287,12 +344,12 @@ conda run -n telegram-admin-panel docker compose ps
 ### 发布新版本镜像
 
 ```bash
-git tag v0.1.19
-git push origin v0.1.19
+git tag v0.1.20
+git push origin v0.1.20
 ```
 
 推送后工作流会自动生成并推送以下标签：
-- 稳定语义化版本（如 `v0.1.19`）：同时推送 `v0.1.19`、`0.1.19`、`0.1` 与 `latest`；
+- 稳定语义化版本（如 `v0.1.20`）：同时推送 `v0.1.20`、`0.1.20`、`0.1` 与 `latest`；
 - 预发布版本（如 `v0.1.0-rc.1`）：推送 `v0.1.0-rc.1` 与 `0.1.0-rc.1`（不覆盖 `latest`）；
 - 也可在 GitHub 仓库的 **Actions → Publish Docker image to GHCR** 页面点击 **Run workflow** 手动触发构建（生成 `sha-<commit>` 标签）。
 
@@ -314,6 +371,12 @@ git push origin v0.1.19
   ```bash
   git pull && conda run -n telegram-admin-panel docker compose up -d --build
   ```
+
+### 清理媒体缓存和过期上传
+
+打开主导航中的 **「存储空间」**，选择在线账号，查看服务器上各类缓存的文件数量和占用空间。勾选要清理的类型，点击 **「清理所选」**，核对账号和预计释放空间后确认。面板不会自动清理，也不会为了统计空间自动连接离线账号。
+
+清理只涉及所选账号的本地缓存，保留聊天记录、登录会话和云草稿。若原消息已删除或无法访问，媒体可能无法重新下载。**「过期上传与转码文件」** 仅包含至少 7 天未使用的临时文件，清理后相应的未完成上传需要重新开始。
 
 ### 备份与恢复要点
 

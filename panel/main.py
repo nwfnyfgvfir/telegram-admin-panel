@@ -31,6 +31,7 @@ from panel.proxies import router as proxy_nodes_router
 from panel.push import PushRelay, router as push_router
 from panel.resin import Broker, ResinClient, RouteUnavailable
 from panel.runtime import AccountPool, RemoteRuntime
+from panel.storage import router as storage_router
 from panel.sticker_tools import router as sticker_router
 from panel.store import LimitReached, Store
 from panel.telegram_api import router as telegram_router
@@ -58,6 +59,7 @@ class Panel:
         self.pages: dict[str, dict] = {}
         self.payments: dict[str, dict] = {}
         self.uploads: dict[tuple[str, str], dict] = {}
+        self.storage_cleaning: set[str] = set()
         self.page_lock = asyncio.Lock()
         self.session_backup_lock = asyncio.Lock()
         self.proxy_edit_lock = asyncio.Lock()
@@ -540,6 +542,7 @@ app.include_router(message_extras_router, prefix="/api", dependencies=[Depends(s
 app.include_router(message_tools_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(notification_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(push_router, prefix="/api", dependencies=[Depends(session)])
+app.include_router(storage_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(sticker_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(web_router, prefix="/api", dependencies=[Depends(session)])
 app.include_router(sockets, prefix="/api")

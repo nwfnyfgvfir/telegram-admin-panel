@@ -436,6 +436,24 @@ def _user_status_label(status: dict | None) -> str:
     return ""
 
 
+@router.get("/accounts/{account_id}/users/{user_id}/info")
+async def sender_info(request: Request, account: AccountId, user_id: int):
+    pool = request.app.state.panel.pool
+    user = await pool.call(account, td("getUser", user_id=user_id))
+    try:
+        full = await pool.call(account, td("getUserFullInfo", user_id=user_id))
+    except HTTPException:
+        full = {}
+    photo = user.get("profile_photo") or {}
+    names = (user.get("usernames") or {}).get("active_usernames") or []
+    return {
+        "username": names[0] if names else None,
+        "description": (full.get("bio") or {}).get("text", ""),
+        "status_text": "机器人" if (user.get("type") or {}).get("@type") == "userTypeBot" else _user_status_label(user.get("status")),
+        "photo_file_id": (photo.get("big") or photo.get("small") or {}).get("id"),
+    }
+
+
 @router.get("/accounts/{account_id}/chats/{chat_id}/info")
 async def get_chat_info(request: Request, account: AccountId, chat_id: int):
     pool = request.app.state.panel.pool
@@ -790,6 +808,20 @@ async def _resolve_senders(pool, account: str, items: list[dict]) -> dict[str, d
             if cid not in seen_chats and len(chat_ids) < 20:
                 seen_chats.add(cid)
                 chat_ids.append(cid)
+    return await _sender_details(pool, account, user_ids, chat_ids)
+
+
+class MissingSenders(Input):
+    user_ids: list[int] = Field(max_length=40)
+    chat_ids: list[int] = Field(max_length=20)
+
+
+@router.post("/accounts/{account_id}/senders")
+async def missing_senders(request: Request, account: AccountId, body: MissingSenders):
+    return await _sender_details(request.app.state.panel.pool, account, body.user_ids, body.chat_ids)
+
+
+async def _sender_details(pool, account: str, user_ids: list[int], chat_ids: list[int]) -> dict[str, dict]:
     users, chats_res = await asyncio.gather(
         asyncio.gather(*(pool.call(account, td("getUser", user_id=uid)) for uid in user_ids), return_exceptions=True),
         asyncio.gather(*(pool.call(account, td("getChat", chat_id=cid)) for cid in chat_ids), return_exceptions=True),
@@ -1181,7 +1213,7 @@ async def file(request: Request, account: AccountId, file_id: int, inline: bool 
     panel = request.app.state.panel
     await panel.pool.require(account)
     if panel.settings.mode == "demo":
-        demo_file = panel.runtime.files.get((account, file_id))
+        demo_file = panel.runtime.cached_file(account, file_id)
         if not demo_file or not demo_file.is_file():
             raise HTTPException(404, "此演示文件不存在")
         return file_response(demo_file, inline)

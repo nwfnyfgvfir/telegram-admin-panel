@@ -188,8 +188,8 @@ function senderTone(name: string) {
   return (Array.from(name).reduce((total, char) => total + char.charCodeAt(0), 0) % 6 + 6) % 6
 }
 
-export function MessageBubble({ path, message, sender, showSender, avatarSlot, grouped, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onPin, onReact, onReactionPicker, onLink, onCommand, onBot, onInvoice, onVote, onStopPoll, onChecklist, replyPreview, onQuotedReply }: {
-  path: string; message: Message; sender?: SenderInfo; showSender?: boolean; avatarSlot?: 'empty' | 'visible'; grouped?: boolean
+export function MessageBubble({ path, message, sender, onSender, showSender, avatarSlot, grouped, selected, highlighted, onSelect, onInfo, onReply, onEdit, onDelete, onForward, onPin, onReact, onReactionPicker, onLink, onCommand, onBot, onInvoice, onVote, onStopPoll, onChecklist, replyPreview, onQuotedReply }: {
+  path: string; message: Message; sender?: SenderInfo; onSender?: () => void; showSender?: boolean; avatarSlot?: 'empty' | 'visible'; grouped?: boolean
   onReply: () => void; onEdit: () => void; onDelete: () => void; onForward: () => void;
   onReact: (emoji: string) => void; onReactionPicker: () => void; onLink: (url: string) => void;
   onCommand?: (command: string) => void; onPin?: () => void
@@ -219,10 +219,13 @@ export function MessageBubble({ path, message, sender, showSender, avatarSlot, g
     }}>
     {selected !== undefined ? <input type="checkbox" aria-label="选择消息" checked={selected} onChange={onSelect} /> : null}
     {!message.is_outgoing && avatarSlot ? <span className="message-sender-avatar">
-      {avatarSlot === 'visible' && sender ? <ChatAvatar path={path} name={sender.name} fileId={sender.photo_id} size="sm" /> : null}
+      {avatarSlot === 'visible' && sender ? <button type="button" className="sender-profile-link"
+        aria-label={selected === undefined ? `查看 ${sender.name} 的资料` : '切换消息选择'} onClick={selected === undefined ? onSender : onSelect}>
+        <ChatAvatar path={path} name={sender.name} fileId={sender.photo_id} size="sm" />
+      </button> : null}
     </span> : null}
     <div className="bubble">
-      {showSender && sender ? <div className={`message-sender-name sender-tone-${senderTone(sender.name)}`}>{sender.name}</div> : null}
+      {showSender && sender ? <button type="button" className={`sender-profile-link message-sender-name sender-tone-${senderTone(sender.name)}`} onClick={selected === undefined ? onSender : onSelect}>{sender.name}</button> : null}
       {onQuotedReply ? <button type="button" className="quoted-message" onClick={onQuotedReply}>
         {message.reply_to?.quote?.text?.text || replyPreview || '查看原消息'}</button> : null}
       {message.content.poll ? <PollBubble poll={message.content.poll} path={path} onLink={onLink} onVote={onVote} />

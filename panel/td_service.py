@@ -434,7 +434,12 @@ async def upload(request: Request, account_id: uuid.UUID, upload_id: uuid.UUID, 
 
 @app.get("/internal/accounts/{account_id}/uploads/{upload_id}")
 async def status_upload(request: Request, account_id: uuid.UUID, upload_id: uuid.UUID):
-    return get_client(request, account_id).uploads.state(str(upload_id))
+    return await get_client(request, account_id).uploads.resume(str(upload_id))
+
+
+@app.post("/internal/accounts/{account_id}/stale-uploads")
+async def stale_uploads(request: Request, account_id: uuid.UUID, clear: bool = False):
+    return await get_client(request, account_id).uploads.stale_files(clear)
 
 
 class PrepareMedia(MediaEdit):
@@ -443,7 +448,9 @@ class PrepareMedia(MediaEdit):
 
 @app.post("/internal/accounts/{account_id}/media")
 async def edit_media(request: Request, account_id: uuid.UUID, body: PrepareMedia):
-    return await prepare_media(get_client(request, account_id).directory, body.path, body)
+    worker = get_client(request, account_id)
+    await worker.uploads.begin_edit(body.path)
+    return await prepare_media(worker.directory, body.path, body)
 
 
 @app.get("/internal/accounts/{account_id}/files/{file_id}")
